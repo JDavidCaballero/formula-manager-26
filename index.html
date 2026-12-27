@@ -1,0 +1,653 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Formula Manager 26 — Broadcast Pit Wall</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@700;800;900&family=JetBrains+Mono:wght@500;700&family=Titillium+Web:wght@600;700&display=swap" rel="stylesheet" />
+  <link rel="manifest" href="manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="icon.svg" />
+  <meta name="theme-color" content="#0b0e15" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <!-- TOP BROADCAST BAR -->
+  <header class="topbar">
+    <div class="topbar-left">
+      <div class="brand">FM<span>26</span></div>
+      <div class="gp-info">
+        <div class="gp-title" id="hud-gp-title">GP DE BÉLGICA — SPA-FRANCORCHAMPS</div>
+        <div class="gp-sub" id="hud-gp-sub">Distancia 25% · 22 Monoplazas · 7.004 km</div>
+      </div>
+    </div>
+
+    <div class="topbar-center">
+      <div class="stat-pill">
+        <span class="label">VUELTA</span>
+        <span class="value" id="hud-lap">0 / 11</span>
+      </div>
+      <div class="stat-pill flag-green" id="hud-flag" aria-live="polite">
+        <span class="dot"></span>
+        <span id="hud-flag-text">PISTA VERDE</span>
+      </div>
+      <div class="stat-pill" id="hud-weather">
+        <span id="hud-weather-icon">☀️</span>
+        <span id="hud-weather-text">SECO · 22°C</span>
+      </div>
+      <div class="stat-pill" id="hud-rubber" title="Evolución de pista (goma en el asfalto; la lluvia lava la goma)">
+        <span class="label">PISTA</span>
+        <span class="value" id="hud-rubber-val">12%</span>
+      </div>
+    </div>
+
+    <div class="topbar-right">
+      <div class="speed-controls" id="speed-controls">
+        <button data-speed="0" title="Pausa">⏸</button>
+        <button data-speed="1" class="active">1x</button>
+        <button data-speed="2">2x</button>
+        <button data-speed="4">4x</button>
+        <button data-speed="8">8x</button>
+      </div>
+      <button class="btn-ghost btn-mp-pill" id="btn-mp-top" title="Sala Multijugador Online 2 Jugadores (Mac ↔ Windows P2P)">🌐 2J <span id="hud-mp-status">OFF</span></button>
+      <button class="btn-ghost btn-factory-hud hidden" id="btn-factory-top" title="Hub de Fábrica e I+D (Modo Mattia Binotto)">🏭 Fábrica <span id="hud-budget-pill">$0.0M</span></button>
+      <button class="btn-ghost" id="btn-live-strategy" title="Re-planificar paradas y ver radar en vivo (pausa táctica)">📊 Estrategia</button>
+      <button class="btn-ghost hidden" id="btn-standings" title="Tabla del Campeonato">🏆 Tabla</button>
+      <button class="btn-ghost" id="btn-export-log" title="Descargar log completo de la carrera">📋 Log</button>
+      <button class="btn-ghost hidden" id="btn-install-pwa" title="Instalar FM26 como App de escritorio en Windows o Mac">📲 Instalar App</button>
+      <button class="btn-ghost" id="btn-audio-toggle" title="Activar / Silenciar sonido WebAudio" aria-label="Sonido">🔊</button>
+      <button class="btn-ghost" id="btn-setup" title="Menú de Pausa (Esc)" aria-label="Menú de Pausa">≡ Menú</button>
+    </div>
+  </header>
+
+  <!-- MAIN 3-COLUMN PIT WALL -->
+  <main class="layout">
+    <!-- LEFT: LIVE TIMING TOWER -->
+    <section class="panel timing-panel">
+      <div class="panel-header">
+        <span>CLASIFICACIÓN EN VIVO</span>
+        <button class="gap-toggle" id="btn-gap-mode" title="Alternar entre diferencia vs Líder o vs Piloto de adelante">vs LÍDER ⇄</button>
+      </div>
+      <div class="timing-list" id="timing-list"></div>
+    </section>
+
+    <!-- CENTER: 3D MAIN VIEW + 2.5D TACTICAL FALLBACK -->
+    <section class="panel track-panel">
+      <canvas id="track-canvas" class="hidden"></canvas>
+      <div id="track-3d-wrap" class="track-3d-wrap"></div>
+      <!-- View & Camera Switcher Bar -->
+      <div class="view-bar">
+        <button class="v-btn active" id="btn-view-3d">🧊 Vista 3D</button>
+        <div class="cam-pills" id="cam-pills">
+          <button class="c-pill active" data-cam="orbit">🚁 Libre</button>
+          <button class="c-pill" data-cam="p1">🏎️ Piloto 1</button>
+          <button class="c-pill" data-cam="p2">🏎️ Piloto 2</button>
+          <button class="c-pill" data-cam="leader">👑 Líder</button>
+        </div>
+        <button class="v-btn" id="btn-view-2d">2.5D</button>
+      </div>
+      <!-- Start Lights Overlay -->
+      <div class="lights-overlay hidden" id="lights-overlay">
+        <div class="lights-gantry">
+          <div class="light-bulb" id="light-1"></div>
+          <div class="light-bulb" id="light-2"></div>
+          <div class="light-bulb" id="light-3"></div>
+          <div class="light-bulb" id="light-4"></div>
+          <div class="light-bulb" id="light-5"></div>
+        </div>
+        <div class="lights-text" id="lights-text">EN SUS MARCAS...</div>
+      </div>
+      <div class="track-legend">
+        <span><i class="leg-dot" style="background:#00e5a0"></i> Zona DRS</span>
+        <span><i class="leg-dot" style="background:#ff9f1c"></i> Pit Lane</span>
+        <span id="hud-fl" class="fl-pill hidden">⚡ VR: —</span>
+      </div>
+    </section>
+
+    <!-- RIGHT: PIT WALL CONTROLS + RADIO -->
+    <section class="panel pitwall-panel">
+      <div class="panel-header">
+        <span id="player-team-name">MURO DE BOXES</span>
+        <span class="muted">2 PILOTOS</span>
+      </div>
+      <div class="driver-cards" id="driver-cards"></div>
+      <div class="radio-box">
+        <div class="panel-header radio-header">
+          <span>🌦️ RADAR &amp; RADIO</span>
+          <span class="muted" id="rain-radar">Precisión: —</span>
+        </div>
+        <div class="mini-weather-wrap">
+          <canvas id="live-weather-canvas"></canvas>
+        </div>
+        <div class="radio-feed" id="radio-feed"></div>
+      </div>
+    </section>
+  </main>
+
+  <!-- PRE-RACE SETUP WIZARD (3 PASOS FULL-SCREEN) -->
+  <div class="modal-backdrop wizard-backdrop" id="setup-modal" data-step="1">
+    <div class="wizard-shell" role="dialog" aria-modal="true" aria-labelledby="setup-title">
+
+      <!-- TOP STEPPER HEADER -->
+      <header class="wiz-header">
+        <div class="wiz-brand">
+          <span class="brand">FM<span>26</span></span>
+          <span class="wiz-badge">TEMPORADA 2026 · 25% · 22 COCHES</span>
+        </div>
+
+        <nav class="wiz-stepper" aria-label="Progreso de configuración">
+          <button type="button" class="wiz-step-ind active" data-goto-step="1">
+            <span class="ws-num">01</span>
+            <span class="ws-label">Modo y Circuito</span>
+          </button>
+          <span class="wiz-step-line" id="wiz-line-1"><i></i></span>
+          <button type="button" class="wiz-step-ind" data-goto-step="2">
+            <span class="ws-num">02</span>
+            <span class="ws-label">Escudería</span>
+          </button>
+          <span class="wiz-step-line" id="wiz-line-2"><i></i></span>
+          <button type="button" class="wiz-step-ind" data-goto-step="3">
+            <span class="ws-num">03</span>
+            <span class="ws-label">Estrategia GP</span>
+          </button>
+        </nav>
+
+        <div class="wiz-meta-right">
+          <button type="button" class="btn-ghost hidden" id="btn-install-wiz" title="Instalar juego como App en Windows / Mac">📲 Instalar Juego</button>
+          <button type="button" class="btn-ghost btn-wiz-mp" id="btn-mp-wiz" title="Jugar con un amigo Online (Mac ↔ Windows)">🌐 Multijugador 2J</button>
+          <span class="wiz-round-pill hidden" id="wiz-round-pill">RONDA 1 / 24</span>
+        </div>
+      </header>
+
+      <!-- MAIN STAGE -->
+      <main class="wiz-stage">
+
+        <!-- PASO 1: MODO + CIRCUITOS (SIN RADAR METEOROLÓGICO) -->
+        <section class="wiz-panel active" id="wiz-step-1" data-step="1">
+          <div class="wiz-heading">
+            <span class="wiz-eyebrow">PASO 01 · FIN DE SEMANA</span>
+            <h2 id="setup-title">Elige formato y circuito</h2>
+          </div>
+
+          <div class="resume-champ-banner binotto-resume-banner hidden" id="resume-binotto-banner">
+            <div class="rcb-copy">
+              <strong>👓 Modo Mattia Binotto en curso</strong>
+              <span id="resume-binotto-text">Carrera Manager guardada</span>
+            </div>
+            <div class="rcb-actions">
+              <button type="button" class="btn-primary" id="btn-resume-binotto" style="padding:6px 14px;font-size:13px">▶ Continuar Modo Binotto</button>
+              <button type="button" class="btn-ghost" id="btn-discard-binotto" style="padding:6px 10px;font-size:11px">Descartar</button>
+            </div>
+          </div>
+
+          <div class="resume-champ-banner hidden" id="resume-champ-banner">
+            <div class="rcb-copy">
+              <strong>🏆 Temporada en curso</strong>
+              <span id="resume-champ-text">Campeonato guardado</span>
+            </div>
+            <div class="rcb-actions">
+              <button type="button" class="btn-primary" id="btn-resume-champ" style="padding:6px 14px;font-size:13px">▶ Continuar Campeonato</button>
+              <button type="button" class="btn-ghost" id="btn-discard-champ" style="padding:6px 10px;font-size:11px">Descartar</button>
+            </div>
+          </div>
+
+          <div class="setup-section wiz-mode-block">
+            <div class="mode-row" id="mode-picks">
+              <button type="button" class="m-btn m-btn-binotto" data-mode="binotto">
+                <span class="m-icon">👓</span>
+                <span class="m-copy">
+                  <strong>Modo Mattia Binotto</strong>
+                  <small>Modo Carrera: Finanzas, Fábrica I+D, Piezas Grises FIA, Moral, Qualy Q3 y Reglas</small>
+                </span>
+              </button>
+              <button type="button" class="m-btn active" data-mode="championship">
+                <span class="m-icon">🏆</span>
+                <span class="m-copy">
+                  <strong>Campeonato Mundial</strong>
+                  <small>24 Grandes Premios oficiales · Puntos oficiales F1</small>
+                </span>
+              </button>
+              <button type="button" class="m-btn" data-mode="single">
+                <span class="m-icon">⚡</span>
+                <span class="m-copy">
+                  <strong>Carrera Única</strong>
+                  <small>Elige tu trazado favorito y sal directo a pista</small>
+                </span>
+              </button>
+            </div>
+            <div class="binotto-config-bar hidden" id="binotto-config-bar">
+              <div class="bcb-group">
+                <span class="bcb-label">📅 TEMPORADA:</span>
+                <div class="bcb-pills" id="binotto-len-picks">
+                  <button type="button" class="bcb-pill" data-len="5">Mini-Mundial (5 GP)</button>
+                  <button type="button" class="bcb-pill active" data-len="12">Media Temporada (12 GP)</button>
+                  <button type="button" class="bcb-pill" data-len="24">Mundial Completo (24 GP)</button>
+                </div>
+              </div>
+              <label class="bcb-toggle" for="chk-t34-mode" title="Permite comprar obuses soviéticos de 85mm con presupuesto y disparar a rivales a menos de 1.2s">
+                <input type="checkbox" id="chk-t34-mode" />
+                <span class="bcb-switch"></span>
+                <span class="bcb-t34-copy">🪖 <strong>Mercado Negro / Cañón T-34 (85mm)</strong> <small>Munición explosiva (&lt;1.2s) · DNF + Safety Car o sanción FIA</small></span>
+              </label>
+            </div>
+          </div>
+
+          <div class="setup-section wiz-circuits-block" id="circuit-section">
+            <div class="wiz-sec-head">
+              <label class="sec-title" id="circuit-sec-title">Calendario Oficial F1 2026 (24 Grandes Premios)</label>
+              <span class="wiz-sec-hint" id="circuit-sec-hint">Se disputan las 24 rondas en orden</span>
+            </div>
+            <div class="circuit-grid" id="circuit-grid"></div>
+          </div>
+        </section>
+
+        <!-- PASO 2: SELECCIÓN DE ESCUDERÍA (SIN CLIMA NI ESTRATEGIA) -->
+        <section class="wiz-panel" id="wiz-step-2" data-step="2">
+          <div class="wiz-heading">
+            <span class="wiz-eyebrow">PASO 02 · PARRILLA 2026</span>
+            <h2>Selecciona tu escudería</h2>
+          </div>
+
+          <div class="setup-section wiz-teams-block" id="team-section">
+            <div class="wiz-sec-head">
+              <div>
+                <label class="sec-title" id="team-sec-title">11 Equipos oficiales + Modo My Team</label>
+                <span class="wiz-sec-hint" style="margin-left:10px">El nivel de Estrategia define la precisión del radar en el Paso 3</span>
+              </div>
+              <button type="button" class="btn-myteam-open" id="btn-open-myteam">✨ Crear / Editar Mi Escudería (My Team)</button>
+            </div>
+            <div class="team-grid" id="team-grid"></div>
+          </div>
+        </section>
+
+        <!-- PASO 3: SALA DE ESTRATEGIA DEL GP (AQUÍ SE REVELA EL RADAR) -->
+        <section class="wiz-panel" id="wiz-step-3" data-step="3">
+          <div class="wiz-heading wiz-heading-split">
+            <div>
+              <span class="wiz-eyebrow">PASO 03 · SALA DE ESTRATEGIA</span>
+              <h2 id="wiz-gp-summary">Plan de carrera y radar del equipo</h2>
+            </div>
+            <div class="wiz-context-chips" id="wiz-context-chips"></div>
+          </div>
+
+          <div class="binotto-pregp-bar hidden" id="binotto-pregp-bar">
+            <div class="bpb-sponsors">
+              <div class="bpb-head">
+                <span class="sec-title">💼 Reto de Patrocinador para este GP</span>
+                <div class="bpb-rules" id="active-rules-chips"></div>
+              </div>
+              <div class="sponsor-picks" id="sponsor-picks"></div>
+            </div>
+            <div class="bpb-actions">
+              <button type="button" class="btn-factory-open" id="btn-open-factory-wiz">
+                <span class="bfo-icon">🏭</span>
+                <span class="bfo-copy">
+                  <strong>Hub de Fábrica e I+D</strong>
+                  <small>Presupuesto: <span id="wiz-budget-val">$0.0M</span></small>
+                </span>
+              </button>
+            </div>
+          </div>
+
+          <div class="wiz-strategy-grid">
+            <div class="wiz-card-surface wiz-planner-col">
+              <div class="wiz-card-head">
+                <label class="sec-title">Planificador de Paradas</label>
+                <span class="wiz-sec-hint">Bosquejo inicial — tú decides en vivo</span>
+              </div>
+              <div class="planner-list" id="strategy-planner"></div>
+            </div>
+
+            <div class="wiz-card-surface wiz-radar-col">
+              <div class="wiz-card-head">
+                <label class="sec-title" id="weather-chart-title">Radar Meteorológico del Equipo</label>
+                <span class="wiz-radar-badge">RADAR ACTIVO</span>
+              </div>
+              <div class="forecast-card" id="forecast-card"></div>
+              <div class="setup-weather-wrap">
+                <canvas id="setup-weather-canvas"></canvas>
+              </div>
+              <div class="wiz-radar-legend">
+                <span><i class="rl-dry"></i> Seco (S / M / H)</span>
+                <span><i class="rl-inter"></i> INT ≥ 25%</span>
+                <span><i class="rl-wet"></i> WET ≥ 58%</span>
+              </div>
+            </div>
+          </div>
+        </section>
+
+      </main>
+
+      <!-- STICKY FOOTER NAV -->
+      <footer class="wiz-footer">
+        <div class="wiz-footer-left">
+          <button type="button" class="btn-wiz-back" id="btn-wiz-back">← Atrás</button>
+        </div>
+
+        <div class="wiz-footer-center" id="wiz-footer-summary"></div>
+
+        <div class="wiz-footer-right">
+          <button type="button" class="btn-wiz-next" id="btn-wiz-next">Siguiente →</button>
+          <button type="button" class="btn-primary btn-launch hidden" id="btn-start-race">🚦 ¡A LA PARRILLA!</button>
+        </div>
+      </footer>
+
+    </div>
+  </div>
+
+  <!-- POST-RACE RESULTS MODAL -->
+  <div class="modal-backdrop hidden" id="results-modal">
+    <div class="modal modal-results">
+      <div class="modal-header">
+        <div>
+          <div class="brand-inline" id="results-badge">🏁 BANDERA A CUADROS</div>
+          <h2 id="results-title">Resultados del Gran Premio</h2>
+        </div>
+      </div>
+      <div class="binotto-postrace-box hidden" id="binotto-postrace-box"></div>
+      <div class="podium" id="podium"></div>
+      <div class="results-tabs">
+        <button class="rtab active" data-rtab="table">📋 Clasificación</button>
+        <button class="rtab" data-rtab="chart">📈 Gráfica de Posiciones</button>
+      </div>
+      <div class="results-table-wrap" id="results-tab-table">
+        <table class="results-table">
+          <thead>
+            <tr>
+              <th>POS</th>
+              <th>PILOTO</th>
+              <th>ESCUDERÍA</th>
+              <th>TIEMPO / GAP</th>
+              <th>PARADAS</th>
+              <th>PTS</th>
+            </tr>
+          </thead>
+          <tbody id="results-tbody"></tbody>
+        </table>
+      </div>
+      <div class="lap-chart-wrap hidden" id="results-tab-chart">
+        <canvas id="lap-chart-canvas"></canvas>
+      </div>
+      <div class="modal-footer" style="gap:10px">
+        <button class="btn-ghost" id="btn-export-log-end">📋 Descargar Log (.json)</button>
+        <button class="btn-ghost hidden" id="btn-view-champ-end">🏆 Ver Campeonato</button>
+        <button class="btn-ghost hidden" id="btn-factory-end">🏭 Fábrica e I+D</button>
+        <button class="btn-primary" id="btn-next-race">🔁 Correr otra vez / Cambiar equipo</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- CHAMPIONSHIP STANDINGS MODAL -->
+  <div class="modal-backdrop hidden" id="standings-modal">
+    <div class="modal modal-results">
+      <div class="modal-header">
+        <div>
+          <div class="brand-inline">🏆 CAMPEONATO MUNDIAL FM26</div>
+          <h2 id="standings-title">Clasificación de Pilotos y Constructores</h2>
+        </div>
+      </div>
+      <div class="standings-grid">
+        <div class="results-table-wrap">
+          <div class="sec-title" style="padding-top:10px">Pilotos (WDC)</div>
+          <table class="results-table">
+            <thead><tr><th>POS</th><th>PILOTO</th><th>EQUIPO</th><th>PTS</th></tr></thead>
+            <tbody id="wdc-tbody"></tbody>
+          </table>
+        </div>
+        <div class="results-table-wrap">
+          <div class="sec-title" style="padding-top:10px">Constructores (WCC)</div>
+          <table class="results-table">
+            <thead><tr><th>POS</th><th>ESCUDERÍA</th><th>PTS</th></tr></thead>
+            <tbody id="wcc-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn-primary" id="btn-close-standings">Cerrar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- LIVE IN-RACE STRATEGY RE-PLANNER MODAL -->
+  <div class="modal-backdrop hidden" id="live-strategy-modal">
+    <div class="modal" style="width:min(960px, 95vw)">
+      <div class="modal-header">
+        <div>
+          <div class="brand-inline">📊 RE-PLANIFICADOR EN VIVO (PAUSA TÁCTICA)</div>
+          <h2 id="live-strat-title">Ajusta tu plan de paradas y revisa el Radar</h2>
+        </div>
+      </div>
+      <div class="wiz-strategy-grid" style="padding:16px 20px">
+        <div class="wiz-card-surface">
+          <div class="wiz-card-head">
+            <label class="sec-title">Plan de Paradas Restante</label>
+            <span class="wiz-sec-hint">Modifica vueltas futuras libremente</span>
+          </div>
+          <div class="planner-list" id="live-strategy-planner"></div>
+        </div>
+        <div class="wiz-card-surface">
+          <div class="wiz-card-head">
+            <label class="sec-title" id="live-strat-radar-title">Radar Meteorológico en Vivo</label>
+            <span class="wiz-radar-badge">EN CURSO</span>
+          </div>
+          <div class="forecast-card" id="live-strat-forecast"></div>
+          <div class="setup-weather-wrap" style="height:210px">
+            <canvas id="live-strategy-weather-canvas"></canvas>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn-primary" id="btn-live-strat-close">▶ Continuar Carrera</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- PAUSE MENU MODAL (Prevents accidental race reset) -->
+  <div class="modal-backdrop hidden" id="pause-modal">
+    <div class="modal" style="width:400px">
+      <div class="modal-header">
+        <div>
+          <div class="brand-inline">⏸ CARRERA EN PAUSA</div>
+          <h2 id="pause-title">Menú de Pausa</h2>
+        </div>
+      </div>
+      <div class="setup-section" style="padding:16px 20px;display:flex;flex-direction:column;gap:10px">
+        <button class="btn-primary" id="btn-pause-resume" style="width:100%">▶ Reanudar Carrera</button>
+        <button class="btn-ghost" id="btn-pause-strategy" style="width:100%;padding:10px">📊 Re-planificar Estrategia / Radar</button>
+        <button class="btn-ghost" id="btn-pause-log" style="width:100%;padding:10px">📋 Descargar Log hasta ahora (.json)</button>
+        <button class="btn-danger" id="btn-pause-quit" style="width:100%">🚪 Salir de la Carrera al Menú Principal</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- RED FLAG FREE TIRE CHANGE MODAL -->
+  <div class="modal-backdrop hidden" id="redflag-modal">
+    <div class="modal" style="width:520px">
+      <div class="modal-header" style="background:rgba(225,6,0,0.22);border-bottom-color:#e10600">
+        <div>
+          <div class="brand-inline" style="color:#ff5b57">🚩 BANDERA ROJA EN PISTA</div>
+          <h2 id="redflag-reason">Carrera detenida — Cambio de neumáticos GRATIS</h2>
+        </div>
+      </div>
+      <div class="setup-section">
+        <p class="hint" style="margin-bottom:10px">Puedes montar neumáticos nuevos sin perder tiempo antes del relanzamiento desde parrilla:</p>
+        <div class="start-tires" id="redflag-tires"></div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn-primary" id="btn-redflag-resume">🚦 Relanzar Carrera</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MATTIA BINOTTO FACTORY & R&D HUB MODAL -->
+  <div class="modal-backdrop hidden" id="factory-modal">
+    <div class="modal modal-factory">
+      <div class="modal-header factory-header">
+        <div>
+          <div class="brand-inline">👓 MODO MATTIA BINOTTO · GESTIÓN DE ESCUDERÍA</div>
+          <h2 id="factory-title">Hub de Fábrica, I+D y Mercado Negro</h2>
+        </div>
+        <div class="factory-budget-badge" id="factory-budget-badge">$10.0M</div>
+      </div>
+      <div class="factory-body" id="factory-body"></div>
+      <div class="modal-footer">
+        <button class="btn-primary" id="btn-close-factory">✓ Guardar y Volver</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- EXPRESS Q3 QUALIFYING SHOOTOUT MODAL -->
+  <div class="modal-backdrop hidden" id="qualy-modal">
+    <div class="modal modal-qualy">
+      <div class="modal-header">
+        <div>
+          <div class="brand-inline">⏱️ CLASIFICACIÓN EXPRESS Q3</div>
+          <h2 id="qualy-title">Shootout por la Pole Position</h2>
+        </div>
+        <span class="wiz-radar-badge" id="qualy-status-pill">Q3 EN CURSO</span>
+      </div>
+      <div class="qualy-rule-banner hidden" id="qualy-rule-banner"></div>
+      <div class="qualy-grid-list" id="qualy-grid-list"></div>
+      <div class="modal-footer" style="justify-content:space-between">
+        <button class="btn-ghost" id="btn-qualy-skip">⚡ Saltar a Semáforos (1 clic)</button>
+        <button class="btn-primary hidden" id="btn-qualy-launch">🚦 ¡A la Parrilla de Salida!</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- END-OF-SEASON FIA WORLD MOTOR SPORT COUNCIL RULE VOTING MODAL -->
+  <div class="modal-backdrop hidden" id="fia-vote-modal">
+    <div class="modal modal-fia-vote">
+      <div class="modal-header">
+        <div>
+          <div class="brand-inline">🏛️ CONSEJO MUNDIAL DEL MOTOR FIA</div>
+          <h2 id="fia-vote-title">Fin de Temporada y Votación de Reglamento</h2>
+        </div>
+      </div>
+      <div class="fia-vote-body" id="fia-vote-body"></div>
+      <div class="modal-footer">
+        <button class="btn-primary" id="btn-next-season">🚀 Iniciar Nueva Temporada</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MY TEAM CUSTOM ESCUDERIA CREATOR MODAL -->
+  <div class="modal-backdrop hidden" id="myteam-modal">
+    <div class="modal modal-myteam">
+      <div class="modal-header">
+        <div>
+          <div class="brand-inline">✨ MODO MY TEAM · ESCUDERÍA PERSONALIZADA</div>
+          <h2 id="myteam-title">Funda tu propia Escudería en la Parrilla 2026</h2>
+        </div>
+      </div>
+      <div class="myteam-body">
+        <div class="mt-top-grid">
+          <div class="fac-section">
+            <div class="fac-sec-title">🎨 Identidad y Librea Bicolor 3D</div>
+            <div class="mt-form-row">
+              <label for="mt-name">Nombre del Equipo</label>
+              <input type="text" id="mt-name" class="mt-input" maxlength="22" value="Andes Motorsport" placeholder="Ej: Andes Motorsport" />
+            </div>
+            <div class="mt-colors-row">
+              <label class="mt-color-pick">
+                <span>Chasis Primario</span>
+                <input type="color" id="mt-color1" value="#00e5a0" />
+              </label>
+              <label class="mt-color-pick">
+                <span>Alerón / Casco</span>
+                <input type="color" id="mt-color2" value="#ffd166" />
+              </label>
+              <div class="mt-livery-preview" id="mt-preview-box"></div>
+            </div>
+          </div>
+          <div class="fac-section">
+            <div class="fac-sec-title">⚙️ Proveedor de Unidad de Potencia</div>
+            <div class="mt-engines-grid" id="mt-engines"></div>
+          </div>
+        </div>
+
+        <div class="fac-section">
+          <div class="fac-sec-title">🏎️ Mercado de Pilotos Libres (Elige 2 Pilotos — su fichaje se descuenta de la caja inicial)</div>
+          <div class="mt-drivers-grid" id="mt-drivers"></div>
+        </div>
+
+        <div class="mt-summary-bar" id="mt-summary-bar"></div>
+      </div>
+      <div class="modal-footer" style="justify-content:space-between;gap:10px">
+        <button type="button" class="btn-danger hidden" id="btn-myteam-disable">🗑 Quitar My Team</button>
+        <div style="display:flex;gap:10px;margin-left:auto">
+          <button type="button" class="btn-ghost" id="btn-myteam-cancel">Cancelar</button>
+          <button type="button" class="btn-primary" id="btn-myteam-save">✓ Guardar y Competir con Mi Escudería</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 2-PLAYER ONLINE P2P MULTIPLAYER LOBBY MODAL (MAC <-> WINDOWS WEBRTC) -->
+  <div class="modal-backdrop hidden" id="mp-modal">
+    <div class="modal modal-mp">
+      <div class="modal-header" style="display:flex;justify-content:space-between;align-items:center;gap:12px">
+        <div>
+          <div class="brand-inline">🌐 MULTIJUGADOR ONLINE 2J (MAC ↔ WINDOWS · WEBRTC P2P)</div>
+          <h2 id="mp-title">Sala Online de 2 Jugadores</h2>
+        </div>
+        <span class="wiz-radar-badge" id="mp-conn-badge">OFFLINE</span>
+      </div>
+      <div class="mp-body">
+        <div class="mp-mode-bar">
+          <span class="bcb-label">🎮 MODO DE SALA 2J:</span>
+          <div class="bcb-pills" id="mp-role-mode">
+            <button type="button" class="bcb-pill active" data-mpmode="rivals">⚔️ Escuderías Rivales (Equipo vs Equipo / 2 My Teams)</button>
+            <button type="button" class="bcb-pill" data-mpmode="coop">🤝 Muro Cooperativo (Piloto 1 y Piloto 2 mismo equipo)</button>
+          </div>
+        </div>
+
+        <div class="mp-cols">
+          <div class="fac-section mp-card">
+            <div class="fac-sec-title">📡 1. Crear Sala (Anfitrión / Host)</div>
+            <p class="fc-sub">Crea una sala y pásale el código corto a tu amigo en Windows (o Mac).</p>
+            <button type="button" class="btn-primary" id="btn-mp-host">📡 Crear Sala Online</button>
+            <div class="mp-code-row">
+              <div class="mp-code-box" id="mp-host-code">------</div>
+              <button type="button" class="btn-ghost" id="btn-mp-copy">📋 Copiar</button>
+            </div>
+          </div>
+
+          <div class="fac-section mp-card">
+            <div class="fac-sec-title">🔗 2. Unirse a Sala (Amigo en Windows / Invitado)</div>
+            <p class="fc-sub">Escribe el código de 6 letras de la sala del Anfitrión para conectarte directo P2P.</p>
+            <div class="mp-join-row">
+              <input type="text" id="mp-join-input" class="mt-input mp-code-input" maxlength="10" placeholder="FM-XXXX" />
+              <button type="button" class="btn-primary" id="btn-mp-join">🔗 Conectar</button>
+            </div>
+            <div class="mp-guest-team-wrap hidden" id="mp-guest-team-wrap">
+              <label class="fc-sub" for="mp-guest-team-select">Tu Escudería como Invitado:</label>
+              <div style="display:flex;gap:6px;flex-wrap:wrap">
+                <select id="mp-guest-team-select" class="mt-input" style="flex:1"></select>
+                <button type="button" class="btn-myteam-open" id="btn-mp-guest-myteam">✨ Usar Mi My Team</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="mp-log" id="mp-log">💡 Sin servidores de pago: conexión directa encriptada WebRTC navegador a navegador entre macOS y Windows.</div>
+      </div>
+      <div class="modal-footer" style="justify-content:space-between">
+        <button type="button" class="btn-danger hidden" id="btn-mp-disconnect">🔌 Desconectar Sala</button>
+        <button type="button" class="btn-primary" id="btn-mp-close" style="margin-left:auto">✓ Volver al Juego</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="vendor/three.min.js"></script>
+  <script src="vendor/peerjs.min.js"></script>
+  <script src="data.js"></script>
+  <script src="audio.js"></script>
+  <script src="planner.js"></script>
+  <script src="view3d.js"></script>
+  <script src="net2p.js"></script>
+  <script src="engine.js"></script>
+</body>
+</html>

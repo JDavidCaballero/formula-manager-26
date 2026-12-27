@@ -1,0 +1,14 @@
+{
+  "name": "Formula Manager 26 — Broadcast Pit Wall",
+  "short_name": "FM26",
+  "description": "Simulador táctico F1 2026 con Vista 3D, Modo Mattia Binotto, My Team y Multijugador 2J P2P.",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "landscape",
+  "background_color": "#0b0e15",
+  "theme_color": "#0b0e15",
+  "icons": [
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}
