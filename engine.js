@@ -1188,7 +1188,22 @@
 
   document.getElementById("btn-start-race").onclick = () => {
     if (mpSession.role === "guest") {
-      addRadio("2J ONLINE", "Esperando a que el Host lance la carrera...", "pit");
+      addRadio("2J ONLINE", "Esperando a que el Host lance la sesión...", "pit");
+      if (window.FMNet2P && FMNet2P.getState().connected) {
+        FMNet2P.send({ type: "NEED_FULL_SYNC" });
+      }
+      if (mpModal) {
+        updateMpBadges();
+        mpModal.classList.remove("hidden");
+      }
+      return;
+    }
+    if (mpSession.role === "host" && (!window.FMNet2P || !FMNet2P.getState().connected)) {
+      appendMpLog("⚠️ Aún no aparece conectado tu amigo (🟢). Espera a que se una o pulsa Desconectar para jugar solo.");
+      if (mpModal) {
+        updateMpBadges();
+        mpModal.classList.remove("hidden");
+      }
       return;
     }
     if (gameMode === "championship" && !champ) {
@@ -1208,8 +1223,7 @@
     }
     setupModal.classList.add("hidden");
     resultsModal.classList.add("hidden");
-    const is2PConnected = !!(mpSession.role === "host" && window.FMNet2P && FMNet2P.getState().connected);
-    initRace(gameMode === "binotto" && !is2PConnected);
+    initRace(gameMode === "binotto");
   };
 
   // ===== HUB DE FÁBRICA E I+D (#factory-modal) =====
@@ -1696,17 +1710,21 @@
   document.getElementById("btn-live-strategy").onclick = () => {
     if (!state || state.phase === "FINISHED") return;
     liveStratPrevPaused = state.paused;
-    state.paused = true;
+    if (mpSession.role !== "guest") state.paused = true;
     liveStrategyModal.classList.remove("hidden");
     renderLiveStrategyModal();
   };
   document.getElementById("btn-live-strat-close").onclick = () => {
     liveStrategyModal.classList.add("hidden");
-    if (state) state.paused = liveStratPrevPaused;
+    if (state && mpSession.role !== "guest") state.paused = liveStratPrevPaused;
   };
 
   document.querySelectorAll("#speed-controls button").forEach((btn) => {
     btn.onclick = () => {
+      if (mpSession.role === "guest") {
+        addRadio("2J ONLINE", "Velocidad y pausa sincronizadas con el Host.", "pit", true);
+        return;
+      }
       document.querySelectorAll("#speed-controls button").forEach((b) => b.classList.remove("active"));
       btn.classList.add("active");
       speedMult = Number(btn.dataset.speed);
@@ -1991,6 +2009,7 @@
     mpSession.guestT34Ammo = (isBin && binotto.t34Enabled) ? 2 : 0;
 
     state = {
+      syncEpoch: Math.floor(100000 + Math.random() * 900000),
       cars,
       raceTime: 0,
       phase: startWithQualy ? "QUALY" : "LIGHTS",
@@ -2033,7 +2052,9 @@
     updateTimingUI();
     updateBinottoTopbarHUD();
     if (startWithQualy) {
-      startExpressQualy();
+      rollExpressQualyTimes(state.cars, cir);
+      sendRaceStartSync();
+      startExpressQualy(false);
     } else {
       sendRaceStartSync();
       showLightsSequence();
@@ -2041,29 +2062,18 @@
   }
 
   // ===== MINI-QUALY EXPRESS Q3 (#qualy-modal) =====
-  function startExpressQualy() {
-    if (!state) return;
-    if (!qualyModal) {
-      state.phase = "LIGHTS";
-      showLightsSequence();
-      return;
-    }
-    clearQualyTimers();
-    const cir = currentCircuit;
-    const cars = state.cars;
-
-    // Pre-compute Q3 lap time and micro-sectors for each car
+  function rollExpressQualyTimes(cars, cir) {
     const rawS1 = [], rawS2 = [], rawS3 = [];
     cars.forEach((c) => {
       const qTime = cir.baseLapSec * 0.965 + (98 - c.qualiScore) * 0.14 + (Math.random() - 0.5) * 0.06;
       const w1 = 0.31 + (Math.random() - 0.5) * 0.02;
       const w2 = 0.36 + (Math.random() - 0.5) * 0.02;
       const w3 = 1 - w1 - w2;
-      c._qualyTime = qTime;
-      c._qS1 = qTime * w1;
-      c._qS2 = qTime * w2;
-      c._qS3 = qTime * w3;
-      c._qRevealTick = 2 + Math.floor(Math.random() * 4); // cars stagger out of pit lane ticks 2..5
+      c._qualyTime = +qTime.toFixed(4);
+      c._qS1 = +(qTime * w1).toFixed(4);
+      c._qS2 = +(qTime * w2).toFixed(4);
+      c._qS3 = +(qTime * w3).toFixed(4);
+      c._qRevealTick = 2 + Math.floor(Math.random() * 4);
       rawS1.push(c._qS1);
       rawS2.push(c._qS2);
       rawS3.push(c._qS3);
@@ -2080,6 +2090,26 @@
       c._qCls2 = c._qS2 <= bestS2 ? "s-purple" : c._qS2 <= medS2 ? "s-green" : "s-yellow";
       c._qCls3 = c._qS3 <= bestS3 ? "s-purple" : c._qS3 <= medS3 ? "s-green" : "s-yellow";
     });
+  }
+
+  function startExpressQualy(fromNet = false) {
+    if (!state) return;
+    if (!qualyModal) {
+      if (mpSession.role !== "guest") {
+        state.phase = "LIGHTS";
+        sendRaceStartSync();
+        showLightsSequence();
+      }
+      return;
+    }
+    clearQualyTimers();
+    const cir = currentCircuit;
+    const cars = state.cars;
+    const isGuest = mpSession.role === "guest";
+
+    if (!fromNet && ( !cars.length || typeof cars[0]._qualyTime !== "number")) {
+      rollExpressQualyTimes(cars, cir);
+    }
 
     const qTitle = document.getElementById("qualy-title");
     const qStatus = document.getElementById("qualy-status-pill");
@@ -2089,12 +2119,16 @@
     const btnLaunch = document.getElementById("btn-qualy-launch");
 
     if (qTitle) qTitle.textContent = `⏱️ Clasificación Express Q3 — ${cir.flag} ${cir.gpName}`;
-    if (qStatus) qStatus.textContent = "🔴 Q3 EN CURSO · 0%";
+    if (qStatus) qStatus.textContent = isGuest ? "🔴 Q3 EN VIVO (2J) · 0%" : "🔴 Q3 EN CURSO · 0%";
     if (qRuleBanner) qRuleBanner.classList.add("hidden");
     if (btnLaunch) btnLaunch.classList.add("hidden");
     if (btnSkip) {
-      btnSkip.classList.remove("hidden");
-      btnSkip.onclick = () => finishExpressQualy(true);
+      if (isGuest) {
+        btnSkip.classList.add("hidden");
+      } else {
+        btnSkip.classList.remove("hidden");
+        btnSkip.onclick = () => finishExpressQualy(true);
+      }
     }
     qualyModal.classList.remove("hidden");
 
@@ -2149,7 +2183,7 @@
       cars.sort((a, b) => a._qualyTime - b._qualyTime);
       if (window.FMAudio) FMAudio.playQualyPole();
 
-      const revTop8 = !!(binotto && binotto.activeRules && binotto.activeRules.reverseTop8);
+      const revTop8 = !!(state._reverseTop8 || (binotto && binotto.activeRules && binotto.activeRules.reverseTop8));
       if (revTop8 && cars.length >= 8) {
         const top8 = cars.slice(0, 8).reverse();
         cars.splice(0, 8, ...top8);
@@ -2177,7 +2211,7 @@
       buildDriverCards();
       updateTimingUI();
 
-      if (skipped) {
+      if (skipped && !isGuest) {
         launchFromQualy();
         return;
       }
@@ -2199,6 +2233,12 @@
             <span class="q-time">${c._qualyTime === poleTime ? formatTime(c._qualyTime) : `+${(c._qualyTime - poleTime).toFixed(3)}s`}</span>
           </div>
         `).join("");
+      }
+      if (isGuest) {
+        if (qStatus) qStatus.textContent = `🏁 Q3 FINALIZADA · P1: ${cars[0].code} (Esperando semáforo del Host...)`;
+        if (btnSkip) btnSkip.classList.add("hidden");
+        if (btnLaunch) btnLaunch.classList.add("hidden");
+        return;
       }
       if (qStatus) qStatus.textContent = `🏁 Q3 FINALIZADA · P1: ${cars[0].code}`;
       if (btnSkip) btnSkip.classList.add("hidden");
@@ -2303,7 +2343,7 @@
         lightsInterval = null;
         return;
       }
-      if (state.paused || speedMult === 0) return;
+      if (state.paused || (mpSession.role !== "guest" && speedMult === 0)) return;
       step++;
       if (step <= 5) {
         state.lightsStep = step;
@@ -3835,10 +3875,14 @@
     const btnNext = document.getElementById("btn-next-race");
     if (mpSession.role === "guest") {
       btnChampEnd.classList.add("hidden");
-      btnNext.textContent = "⏳ Volver al Lobby / Esperar al Host";
+      btnNext.textContent = "⏳ Volver al Lobby 2J / Esperar al Host";
       btnNext.onclick = () => {
         resultsModal.classList.add("hidden");
         openSetup(false);
+        if (mpModal) {
+          updateMpBadges();
+          mpModal.classList.remove("hidden");
+        }
       };
     } else if (champ) {
       btnChampEnd.classList.remove("hidden");
@@ -4619,17 +4663,28 @@
     while (mpLogEl.children.length > 25) mpLogEl.lastChild.remove();
   }
 
+  let lastFullSyncReqAt = 0;
+
+  function serializeFastestLap(fl) {
+    if (!fl || !fl.code || !Number.isFinite(fl.time)) return null;
+    return { code: fl.code, time: +fl.time.toFixed(3) };
+  }
+
   function updateMpBadges() {
-    const netSt = window.FMNet2P ? FMNet2P.getState() : { connected: false, role: "none", roomCode: "" };
+    const netSt = window.FMNet2P ? FMNet2P.getState() : { connected: false, role: "none", roomCode: "", transport: "none", pingMs: 0 };
+    const viaTag = netSt.transport && netSt.transport !== "none" ? ` · ${netSt.transport}` : "";
+    const pingTag = netSt.pingMs > 0 ? ` ${netSt.pingMs}ms` : "";
     if (hudMpStatus) {
       hudMpStatus.textContent = netSt.connected
-        ? "2J ON"
+        ? `2J ON${viaTag}`
         : (netSt.role === "host" && netSt.roomCode ? netSt.roomCode : "OFF");
       hudMpStatus.classList.toggle("online", !!netSt.connected);
     }
     if (mpConnBadge) {
       if (netSt.connected) {
-        mpConnBadge.textContent = netSt.role === "host" ? `🟢 Conectado (Host · ${netSt.roomCode})` : `🟢 Conectado (Invitado · ${netSt.roomCode})`;
+        mpConnBadge.textContent = netSt.role === "host"
+          ? `🟢 Conectado (Host · ${netSt.roomCode}${viaTag}${pingTag})`
+          : `🟢 Conectado (Invitado · ${netSt.roomCode}${viaTag}${pingTag})`;
         mpConnBadge.className = "mp-badge online";
       } else if (netSt.role === "host" && netSt.roomCode) {
         mpConnBadge.textContent = `🟡 Esperando rival (${netSt.roomCode})`;
@@ -4675,6 +4730,10 @@
     if (mpSession.role !== "host" || !window.FMNet2P || !FMNet2P.getState().connected || !state) return;
     FMNet2P.send({
       type: "RACE_START_SYNC",
+      syncEpoch: state.syncEpoch || 1,
+      phase: state.phase || "LIGHTS",
+      raceTime: +(state.raceTime || 0).toFixed(2),
+      reverseTop8: !!(gameMode === "binotto" && binotto && binotto.activeRules && binotto.activeRules.reverseTop8),
       circuitId: currentCircuit.id,
       gameMode,
       mpMode: mpSession.mpMode,
@@ -4685,6 +4744,7 @@
       myTeamConfig: myTeamConfig && myTeamConfig.enabled ? myTeamConfig : null,
       guestMyTeamConfig: guestMyTeamConfig && guestMyTeamConfig.enabled ? guestMyTeamConfig : null,
       weatherPlan: state.weatherPlan,
+      fastestLap: serializeFastestLap(state.fastestLap),
       carsInit: state.cars.map((c) => ({
         id: c.id,
         teamId: c.teamId,
@@ -4708,13 +4768,27 @@
         traits: c.traits,
         morale: c.morale,
         gridPos: c.gridPos,
-        progress: c.progress,
-        lateral: c.lateral,
-        targetLateral: c.targetLateral,
+        progress: +c.progress.toFixed(5),
+        lateral: +(c.lateral || 0).toFixed(2),
+        targetLateral: +(c.targetLateral ?? c.lateral ?? 0).toFixed(2),
+        lap: c.lap || 1,
         tire: c.tire,
-        tireLife: c.tireLife,
-        ers: c.ers,
+        tireLife: Math.round(c.tireLife),
+        ers: Math.round(c.ers),
         nextTire: c.nextTire,
+        pitState: c.pitState || "TRACK",
+        pitCount: c.pitCount || 0,
+        dnf: !!c.dnf,
+        dnfReason: c.dnfReason || "",
+        _lastLapSpeed: +(c._lastLapSpeed || 0).toFixed(6),
+        _qualyTime: typeof c._qualyTime === "number" ? c._qualyTime : null,
+        _qS1: typeof c._qS1 === "number" ? c._qS1 : null,
+        _qS2: typeof c._qS2 === "number" ? c._qS2 : null,
+        _qS3: typeof c._qS3 === "number" ? c._qS3 : null,
+        _qRevealTick: typeof c._qRevealTick === "number" ? c._qRevealTick : 3,
+        _qCls1: c._qCls1 || "s-yellow",
+        _qCls2: c._qCls2 || "s-yellow",
+        _qCls3: c._qCls3 || "s-yellow",
       })),
     });
   }
@@ -4723,40 +4797,41 @@
     if (mpSession.role !== "host" || !window.FMNet2P || !FMNet2P.getState().connected || !state) return;
     FMNet2P.send({
       type: "STATE_SNAP",
-      raceTime: state.raceTime,
+      ep: state.syncEpoch || 1,
+      raceTime: +(state.raceTime || 0).toFixed(2),
       phase: state.phase,
       lightsStep: state.lightsStep || 0,
       paused: !!(state.paused || speedMult === 0),
       speedMult,
-      weather: state.weather,
-      trackRubber: state.trackRubber,
-      safetyCar: state.safetyCar,
-      vsc: state.vsc,
-      scTimer: state.scTimer,
-      redFlag: state.redFlag,
-      fastestLap: state.fastestLap,
+      weather: +(state.weather || 0).toFixed(3),
+      trackRubber: Math.round(state.trackRubber || 0),
+      safetyCar: !!state.safetyCar,
+      vsc: !!state.vsc,
+      scTimer: +(state.scTimer || 0).toFixed(1),
+      redFlag: !!state.redFlag,
+      fastestLap: serializeFastestLap(state.fastestLap),
       guestT34Ammo: mpSession.mpMode === "coop" ? (binotto ? binotto.t34Ammo : 0) : (mpSession.guestT34Ammo || 0),
       cars: state.cars.map((c) => [
         c.id,
-        c.progress,
-        c.lateral,
-        c.lap,
+        +c.progress.toFixed(5),
+        +(c.lateral || 0).toFixed(2),
+        c.lap || 1,
         c.tire,
-        Math.round(c.tireLife),
-        Math.round(c.ers),
-        c.pitState,
-        c.pitTimer,
-        c.pitCount,
+        Math.round(c.tireLife || 0),
+        Math.round(c.ers || 0),
+        c.pitState || "TRACK",
+        +(c.pitTimer || 0).toFixed(1),
+        c.pitCount || 0,
         c.drsActive ? 1 : 0,
         c.dnf ? 1 : 0,
         c.dnfReason || "",
-        c.paceMode,
-        c.ersMode,
-        c.nextTire,
+        c.paceMode || "normal",
+        c.ersMode || "neutral",
+        c.nextTire || "M",
         c.pitQueued ? 1 : 0,
         c.holdPosition ? 1 : 0,
-        c.lettingPassTimer || 0,
-        c._lastLapSpeed || 0,
+        +(c.lettingPassTimer || 0).toFixed(1),
+        +(c._lastLapSpeed || 0).toFixed(6),
       ]),
     });
   }
@@ -4765,20 +4840,31 @@
     if (mpSession.role !== "host" || !window.FMNet2P || !FMNet2P.getState().connected || !state) return;
     FMNet2P.send({
       type: "RACE_FINISH_SYNC",
-      fastestLap: state.fastestLap,
+      ep: state.syncEpoch || 1,
+      fastestLap: serializeFastestLap(state.fastestLap),
       results: finalSorted.map((c) => ({
         id: c.id,
-        dnf: c.dnf,
-        dsq: c.dsq,
+        dnf: !!c.dnf,
+        dsq: !!c.dsq,
         dnfReason: c.dnfReason || "",
-        finishTime: c.finishTime,
-        finished: c.finished,
-        pitCount: c.pitCount,
+        finishTime: +(c.finishTime || 0).toFixed(3),
+        finished: !!c.finished,
+        pitCount: c.pitCount || 0,
         dryCompoundPenalty: !!c.dryCompoundPenalty,
         twoStopPenalty: !!c.twoStopPenalty,
         fiaTimePenalty: c.fiaTimePenalty || 0,
       })),
     });
+  }
+
+  function syncActiveSessionToGuestIfRunning() {
+    if (mpSession.role !== "host" || !state || !setupModal.classList.contains("hidden")) return;
+    sendRaceStartSync();
+    if (state.phase === "RACING" || state.phase === "LIGHTS" || state.phase === "RED_FLAG") {
+      sendStateSnap();
+    } else if (state.phase === "FINISHED") {
+      sendRaceFinishSync(getSortedCars());
+    }
   }
 
   function handleNetMessage(msg) {
@@ -4797,6 +4883,7 @@
       appendMpLog(mpSession.mpMode === "coop"
         ? `🤝 Cooperativo: Piloto #2 en ${hostTeamObj ? hostTeamObj.name : remoteHostTeamId}`
         : `🏁 Rivales: Host eligió ${hostTeamObj ? hostTeamObj.name : remoteHostTeamId}. Elige tu escudería.`);
+      updateMpBadges();
       if (window.FMNet2P) {
         FMNet2P.send({
           type: "GUEST_CONFIG",
@@ -4813,7 +4900,13 @@
         ? "✅ Amigo listo en tu muro como Piloto #2."
         : `✅ Amigo conectado con ${gTeam ? gTeam.name : mpSession.guestTeamId}`);
       updateMpBadges();
+      syncActiveSessionToGuestIfRunning();
+    } else if (msg.type === "NEED_FULL_SYNC" && mpSession.role === "host") {
+      syncActiveSessionToGuestIfRunning();
     } else if (msg.type === "RACE_START_SYNC") {
+      clearQualyTimers();
+      if (lightsInterval) { clearInterval(lightsInterval); lightsInterval = null; }
+      if (lightsTimeout) { clearTimeout(lightsTimeout); lightsTimeout = null; }
       if (setupModal) setupModal.classList.add("hidden");
       if (mpModal) mpModal.classList.add("hidden");
       if (resultsModal) resultsModal.classList.add("hidden");
@@ -4821,6 +4914,8 @@
       if (pauseModal) pauseModal.classList.add("hidden");
       if (liveStrategyModal) liveStrategyModal.classList.add("hidden");
       if (redflagModal) redflagModal.classList.add("hidden");
+      if (qualyModal) qualyModal.classList.add("hidden");
+      if (lightsOverlay) lightsOverlay.classList.add("hidden");
 
       gameMode = msg.gameMode || "single";
       mpSession.mpMode = msg.mpMode === "coop" ? "coop" : "rivals";
@@ -4846,7 +4941,7 @@
           fiaTimePenalty: 0,
           dsq: false,
           twoStopPenalty: false,
-          lap: 1,
+          lap: ci.lap || 1,
           lapStartTime: 0,
           lastLapTime: 0,
           bestLapTime: Infinity,
@@ -4854,18 +4949,18 @@
           paceMode: "normal",
           ersMode: "neutral",
           pitQueued: false,
-          pitState: "TRACK",
+          pitState: ci.pitState || "TRACK",
           pitTimer: 0,
           pitStopDuration: 0,
-          pitCount: 0,
+          pitCount: ci.pitCount || 0,
           wasPitOutLap: false,
           doubleStacked: false,
           dryCompoundPenalty: false,
           drsActive: false,
           finished: false,
           finishTime: 0,
-          dnf: false,
-          dnfReason: "",
+          dnf: !!ci.dnf,
+          dnfReason: ci.dnfReason || "",
           punctured: false,
           warnedTire: false,
           plan: null,
@@ -4874,7 +4969,7 @@
           holdPosition: false,
           orderCooldown: 0,
           complainCooldown: 0,
-          _netSpeed: 0,
+          _netSpeed: ci._lastLapSpeed || 0,
         };
       });
 
@@ -4885,10 +4980,13 @@
       elFL.classList.add("hidden");
 
       const wp = msg.weatherPlan || FMPlanner.buildWeatherCurve(cir, localTeam);
+      const targetPhase = msg.phase || "LIGHTS";
       state = {
+        syncEpoch: msg.syncEpoch || 1,
+        _reverseTop8: !!msg.reverseTop8,
         cars,
-        raceTime: 0,
-        phase: "LIGHTS",
+        raceTime: msg.raceTime || 0,
+        phase: targetPhase,
         lightsStep: 0,
         weather: wp.startWeather || 0,
         hadRain: (wp.startWeather || 0) >= WET_LIGHT,
@@ -4905,7 +5003,9 @@
         lastNeutralEndTime: -999,
         redFlag: false,
         redFlagUsed: false,
-        fastestLap: { code: null, time: Infinity },
+        fastestLap: (msg.fastestLap && msg.fastestLap.code && Number.isFinite(msg.fastestLap.time))
+          ? msg.fastestLap
+          : { code: null, time: Infinity },
         paused: false,
         lastLoggedLap: 0,
         _lastLiveRadarKey: "",
@@ -4913,13 +5013,21 @@
         explosions2D: [],
         log: { events: [], lapSnapshots: [] },
       };
+      if (state.fastestLap && state.fastestLap.code && Number.isFinite(state.fastestLap.time)) {
+        elFL.textContent = `⚡ VR: ${state.fastestLap.code} ${formatTime(state.fastestLap.time)}`;
+        elFL.classList.remove("hidden");
+      }
       _frameSorted = null;
       addRadio(cir.flag, `2J Online en ${cir.name} (${cir.totalLaps}v). ¡Sincronizado con el Host!`);
       if (window.FMView3D) FMView3D.resetCars();
       document.querySelectorAll("#cam-pills .c-pill").forEach((x) => x.classList.toggle("active", x.dataset.cam === "orbit"));
       buildDriverCards();
       updateTimingUI();
-      showLightsSequence();
+      if (targetPhase === "QUALY") {
+        startExpressQualy(true);
+      } else if (targetPhase === "LIGHTS") {
+        showLightsSequence();
+      }
     } else if (msg.type === "REDFLAG_RESUME_SYNC" && state) {
       (msg.cars || []).forEach((rc) => {
         const c = state.cars.find((x) => x.id === rc.id);
@@ -4941,7 +5049,17 @@
       if (redflagModal) redflagModal.classList.add("hidden");
       buildDriverCards();
       showLightsSequence();
-    } else if (msg.type === "STATE_SNAP" && state) {
+    } else if (msg.type === "STATE_SNAP" && mpSession.role === "guest") {
+      // Self-healing sync: if Guest missed RACE_START_SYNC or joined mid-race, request full snapshot
+      if (!state || (msg.ep && state.syncEpoch !== msg.ep) || (setupModal && !setupModal.classList.contains("hidden"))) {
+        const nowReq = Date.now();
+        if (nowReq - lastFullSyncReqAt > 1000 && window.FMNet2P) {
+          lastFullSyncReqAt = nowReq;
+          FMNet2P.send({ type: "NEED_FULL_SYNC" });
+        }
+        return;
+      }
+
       const prevPhase = state.phase;
       state.raceTime = msg.raceTime ?? state.raceTime;
       state.weather = msg.weather ?? state.weather;
@@ -4953,33 +5071,53 @@
       state.paused = !!msg.paused;
       state._netSpeedMult = msg.speedMult ?? 1;
       if (typeof msg.guestT34Ammo === "number") mpSession.guestT34Ammo = msg.guestT34Ammo;
-      if (msg.fastestLap && msg.fastestLap.code && msg.fastestLap.time !== state.fastestLap.time) {
-        state.fastestLap = msg.fastestLap;
+
+      const hostEffSpeed = state.paused ? 0 : state._netSpeedMult;
+      document.querySelectorAll("#speed-controls button").forEach((b) => {
+        b.classList.toggle("active", Number(b.dataset.speed) === hostEffSpeed);
+      });
+
+      if (msg.fastestLap && msg.fastestLap.code && Number.isFinite(msg.fastestLap.time) && msg.fastestLap.time !== state.fastestLap.time) {
+        state.fastestLap = { code: msg.fastestLap.code, time: msg.fastestLap.time };
         elFL.textContent = `⚡ VR: ${msg.fastestLap.code} ${formatTime(msg.fastestLap.time)}`;
         elFL.classList.remove("hidden");
       }
 
       if (msg.phase === "LIGHTS") {
+        clearQualyTimers();
+        if (qualyModal && !qualyModal.classList.contains("hidden")) qualyModal.classList.add("hidden");
+        if (lightsOverlay && lightsOverlay.classList.contains("hidden")) lightsOverlay.classList.remove("hidden");
+        state.phase = "LIGHTS";
         state.lightsStep = msg.lightsStep || 0;
         for (let i = 1; i <= 5; i++) {
           const bulb = document.getElementById(`light-${i}`);
           if (bulb) bulb.classList.toggle("on", i <= state.lightsStep);
         }
-      } else if (msg.phase === "RACING" && prevPhase === "LIGHTS") {
-        if (lightsInterval) { clearInterval(lightsInterval); lightsInterval = null; }
-        if (lightsTimeout) { clearTimeout(lightsTimeout); lightsTimeout = null; }
-        state.lightsStep = 0;
-        for (let i = 1; i <= 5; i++) {
-          const bulb = document.getElementById(`light-${i}`);
-          if (bulb) bulb.classList.remove("on");
-        }
-        lightsText.textContent = `¡SALIDA EN ${currentCircuit.name.split(" ")[0].toUpperCase()}!`;
-        state.phase = "RACING";
-        if (window.FMAudio) FMAudio.playLightsOut();
-        lightsTimeout = setTimeout(() => {
+      } else if (msg.phase === "RACING") {
+        clearQualyTimers();
+        if (qualyModal && !qualyModal.classList.contains("hidden")) qualyModal.classList.add("hidden");
+        if (prevPhase !== "RACING") {
+          if (lightsInterval) { clearInterval(lightsInterval); lightsInterval = null; }
+          if (lightsTimeout) { clearTimeout(lightsTimeout); lightsTimeout = null; }
+          state.lightsStep = 0;
+          for (let i = 1; i <= 5; i++) {
+            const bulb = document.getElementById(`light-${i}`);
+            if (bulb) bulb.classList.remove("on");
+          }
+          lightsText.textContent = `¡SALIDA EN ${currentCircuit.name.split(" ")[0].toUpperCase()}!`;
+          state.phase = "RACING";
+          if (state.raceTime < 1.5) {
+            if (window.FMAudio) FMAudio.playLightsOut();
+            lightsTimeout = setTimeout(() => {
+              lightsOverlay.classList.add("hidden");
+              lightsTimeout = null;
+            }, 650);
+          } else {
+            lightsOverlay.classList.add("hidden");
+          }
+        } else if (state.raceTime > 1.5 && lightsOverlay && !lightsOverlay.classList.contains("hidden")) {
           lightsOverlay.classList.add("hidden");
-          lightsTimeout = null;
-        }, 750);
+        }
       } else if (msg.phase && msg.phase !== "FINISHED") {
         state.phase = msg.phase;
       }
@@ -5207,14 +5345,15 @@
   function loop(ts) {
     const dt = lastTs ? Math.min(0.05, (ts - lastTs) / 1000) : 0.016;
     lastTs = ts;
-    if (mpSession.role === "guest") {
-      if (state && state.phase === "RACING" && !state.paused && speedMult > 0) {
-        const mult = state._netSpeedMult || 1;
+    const isGuest = mpSession.role === "guest";
+    const effSpeed = isGuest ? (state ? (state._netSpeedMult || 1) : 1) : speedMult;
+    if (isGuest) {
+      if (state && state.phase === "RACING" && !state.paused && effSpeed > 0) {
         state.cars.forEach((c) => {
           if (c.pitState === "TRACK" && !c.dnf && !c.finished) {
             const lapFrac = ((c.progress % 1) + 1) % 1;
             const cf = cornerSpeedFactor(lapFrac) / 0.84;
-            c.progress += (c._netSpeed || 0) * cf * dt * 2.4 * mult;
+            c.progress += (c._netSpeed || 0) * cf * dt * 2.4 * effSpeed;
           }
           c.lateral += ((c.targetLateral ?? c.lateral) - c.lateral) * Math.min(1, dt * 6);
         });
@@ -5225,13 +5364,14 @@
       if (mpSession.role === "host" && window.FMNet2P && FMNet2P.getState().connected &&
           state && (state.phase === "LIGHTS" || state.phase === "RACING" || state.phase === "RED_FLAG")) {
         mpSession.netAccum += dt;
-        if (mpSession.netAccum >= 0.066) {
+        const snapInterval = FMNet2P.getState().transport === "Relay" ? 0.095 : 0.066;
+        if (mpSession.netAccum >= snapInterval) {
           mpSession.netAccum = 0;
           sendStateSnap();
         }
       }
     }
-    const droneActive = !!(state && state.phase === "RACING" && !state.paused && speedMult > 0 && setupModal.classList.contains("hidden") && resultsModal.classList.contains("hidden"));
+    const droneActive = !!(state && state.phase === "RACING" && !state.paused && effSpeed > 0 && setupModal.classList.contains("hidden") && resultsModal.classList.contains("hidden"));
     if (window.FMAudio) {
       if (typeof FMAudio.updateRaceAudio === "function") {
         if (!droneActive || !state || !state.cars.length) {
@@ -5296,12 +5436,28 @@
     uiTickAccum += dt;
     if (uiTickAccum >= 0.15) {
       uiTickAccum = 0;
-      if (state && !state.paused && speedMult !== 0 && setupModal.classList.contains("hidden")) {
+      if (state && !state.paused && effSpeed !== 0 && setupModal.classList.contains("hidden")) {
         updateTimingUI();
       }
     }
     requestAnimationFrame(loop);
   }
+
+  // Keep-alive tick when Host alt-tabs (browsers pause requestAnimationFrame on hidden tabs)
+  setInterval(() => {
+    if (mpSession.role === "host" || mpSession.role === "guest") {
+      updateMpBadges();
+    }
+    if (typeof document === "undefined" || !document.hidden) return;
+    if (mpSession.role !== "host" || !window.FMNet2P || !FMNet2P.getState().connected || !state) return;
+    if (state.phase === "RACING" && !state.paused && speedMult > 0) {
+      stepSimulation(0.1);
+      lastTs = 0;
+      sendStateSnap();
+    } else if (state.phase === "LIGHTS" || state.phase === "RED_FLAG") {
+      sendStateSnap();
+    }
+  }, 100);
 
   rebuildActiveTeamsGrid();
   updateMpBadges();

@@ -1,4 +1,4 @@
-const CACHE_NAME = "fm26-cache-v3";
+const CACHE_NAME = "fm26-cache-v4";
 
 const CORE_ASSETS = [
   "./",
@@ -67,7 +67,7 @@ self.addEventListener("fetch", (event) => {
         return networkResp;
       })
       .catch(() =>
-        caches.match(req).then((cached) => {
+        caches.match(req, { ignoreSearch: true }).then((cached) => {
           if (cached) return cached;
           if (req.mode === "navigate") {
             return caches.match("./index.html");

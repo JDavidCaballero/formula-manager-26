@@ -11,7 +11,7 @@
   <link rel="icon" type="image/svg+xml" href="icon.svg" />
   <meta name="theme-color" content="#0b0e15" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
-  <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="style.css?v=4" />
 </head>
 <body>
   <!-- TOP BROADCAST BAR -->
@@ -617,7 +617,7 @@
 
           <div class="fac-section mp-card">
             <div class="fac-sec-title">🔗 2. Unirse a Sala (Amigo en Windows / Invitado)</div>
-            <p class="fc-sub">Escribe el código de 6 letras de la sala del Anfitrión para conectarte directo P2P.</p>
+            <p class="fc-sub">Escribe el código de 4 caracteres de la sala del Anfitrión (ej. FM-48K2).</p>
             <div class="mp-join-row">
               <input type="text" id="mp-join-input" class="mt-input mp-code-input" maxlength="10" placeholder="FM-XXXX" />
               <button type="button" class="btn-primary" id="btn-mp-join">🔗 Conectar</button>
@@ -632,7 +632,7 @@
           </div>
         </div>
 
-        <div class="mp-log" id="mp-log">💡 Sin servidores de pago: conexión directa encriptada WebRTC navegador a navegador entre macOS y Windows.</div>
+        <div class="mp-log" id="mp-log">💡 Red híbrida WebRTC P2P + Relay WSS anti-CGNAT: funciona directo entre macOS y Windows sin abrir puertos.</div>
       </div>
       <div class="modal-footer" style="justify-content:space-between">
         <button type="button" class="btn-danger hidden" id="btn-mp-disconnect">🔌 Desconectar Sala</button>
@@ -643,11 +643,11 @@
 
   <script src="vendor/three.min.js"></script>
   <script src="vendor/peerjs.min.js"></script>
-  <script src="data.js"></script>
-  <script src="audio.js"></script>
-  <script src="planner.js"></script>
-  <script src="view3d.js"></script>
-  <script src="net2p.js"></script>
-  <script src="engine.js"></script>
+  <script src="data.js?v=4"></script>
+  <script src="audio.js?v=4"></script>
+  <script src="planner.js?v=4"></script>
+  <script src="view3d.js?v=4"></script>
+  <script src="net2p.js?v=4"></script>
+  <script src="engine.js?v=4"></script>
 </body>
 </html>
