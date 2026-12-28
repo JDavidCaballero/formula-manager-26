@@ -133,7 +133,37 @@
     return { startTire: plan[0], stops };
   }
 
-  function decisionText(d, name) {
+  // Normal difficulty: same decisions, asked as open questions. States what is happening, never what pays off.
+  const OPEN_TEXT = {
+    sc: "Safety Car en pista. ¿Deberíamos considerar parar?",
+    vsc: "Safety Car virtual. ¿Deberíamos considerar parar?",
+    rainNow: "Está lloviendo y vamos con goma de seco. ¿Qué hacemos?",
+    dry: "La pista se está secando y vamos con goma de mojado. ¿Qué hacemos?",
+    worn: "La goma está muy gastada y puede pincharse. ¿Qué hacemos?",
+  };
+  function openDecisionText(d, name) {
+    const tire = TIRE_NAME[d.tire] || d.tire;
+    if (d.kind === "retire") {
+      return { title: name, text: `Vamos P${d.pos} y ${PART_NAME[d.part] || "una pieza"} está al ${Math.round(d.n)}%. ¿Seguimos en carrera o paramos el auto?`, a: "Retirar el auto", b: "Seguir" };
+    }
+    if (d.kind === "box" || d.kind === "pirate") {
+      // The fake order copies the planned-stop call; the missing lap number is its only hint
+      if (d.kind === "pirate") return { title: `Box · ${name}`, text: `Toca la parada que anotaste, ${tire}. ¿La hacemos?`, a: `Parar: ${tire}`, b: "Seguir fuera" };
+      if (d.why === "plan") return { title: `Box · ${name}`, text: `Vuelta ${Math.round(d.n)}: toca la parada que anotaste, ${tire}. ¿La hacemos?`, a: `Parar: ${tire}`, b: "Seguir fuera" };
+      return { title: name, text: OPEN_TEXT[d.why] || "¿Deberíamos considerar parar?", a: `Parar: ${tire} (goma marcada en tu tarjeta)`, b: "Seguir fuera" };
+    }
+    if (d.kind === "engine") {
+      const what = d.part >= 0 ? `${PART_NAME[d.part]} al ${Math.round(d.n)}% y calentándose.` : "El motor se está calentando.";
+      return { title: name, text: `${what} Aflojar cuesta tiempo; seguir puede dañarlo. ¿Qué hago?`, a: "Aflojar", b: "Seguir a fondo" };
+    }
+    if (d.kind === "limits") {
+      return { title: name, text: "Otro aviso por límites de pista y hay sanción. Aflojar cuesta tiempo. ¿Qué hago?", a: "Aflojar", b: "Seguir igual" };
+    }
+    return { title: name, text: `${d.other || "Tu compañero"} está pegado detrás. ¿Qué hacemos?`, a: `Dejar pasar a ${d.other || "tu compañero"}`, b: "Que peleen" };
+  }
+
+  function decisionText(d, name, open = false) {
+    if (open) return openDecisionText(d, name);
     if (d.kind === "retire") {
       return {
         title: `Retirada · ${name}`,

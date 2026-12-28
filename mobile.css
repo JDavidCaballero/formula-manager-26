@@ -32,8 +32,6 @@ html.mob select {
   font-size: 16px;
 }
 html.mob .mob-hide { display: none; }
-html.mob .trait-pill::after,
-html.mob .trait-pill:hover::after { display: none; }
 
 /* ---------- A. TOP BAR: vertical (2 rows) ---------- */
 html.mob-p .topbar {
@@ -286,6 +284,18 @@ html.mob .mob-cam {
   top: 8px;
   right: 8px;
   z-index: 12;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  align-items: center;
+  justify-content: center;
+  font-size: 18px;
+}
+html.mob .mob-rules {
+  position: absolute;
+  top: 56px;
+  right: 8px;
+  z-index: 7;
   width: 40px;
   height: 40px;
   padding: 0;

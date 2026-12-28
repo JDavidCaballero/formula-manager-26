@@ -90,6 +90,12 @@
       onAct(el.dataset.m, { ...el.dataset }, el);
     });
     document.addEventListener("keydown", (ev) => {
+      const rules = document.getElementById("rules-modal");
+      if (ev.key !== "Escape" || !rules || rules.classList.contains("hidden")) return;
+      ev.stopPropagation(); // Esc closes only this window, not the one below
+      closeRules();
+    }, true);
+    document.addEventListener("keydown", (ev) => {
       if (ev.key !== "Enter" && ev.key !== " ") return;
       const el = ev.target && ev.target.closest ? ev.target.closest('[role="button"][data-m]') : null;
       if (!el || el.tagName === "BUTTON" || !onAct || el.getAttribute("aria-disabled") === "true") return;
@@ -166,6 +172,82 @@
     return `<div class="mx-team-grid">${cards}</div>${traitLegend()}`;
   }
 
+  const DIFF_TEXT = {
+    easy: "Planes sugeridos, goma recomendada y la radio te dice cuándo parar.",
+    normal: "Sin sugerencias: tú armas el plan y la radio solo pregunta.",
+  };
+  const PLAN_HINT = "Elige la salida y añade tus paradas";
+
+  function difficultyHtml(easy, o) {
+    const seg = (val, label) =>
+      btn({ cls: "mx-seg-btn", attrs: { "data-m": "extra", "data-id": "easy", "data-val": val }, fk: `ex-easy-${val}`, pressed: (val === "1") === !!easy, disabled: !!(o && o.locked), text: label });
+    return `<div class="mx-sw mx-diff"><span class="mx-ico" aria-hidden="true">🎓</span><span class="mx-sw-txt"><b>Dificultad</b><small>${esc(easy ? DIFF_TEXT.easy : DIFF_TEXT.normal)}</small></span><div class="mx-seg" role="group" aria-label="Dificultad">${seg("1", "Fácil")}${seg("0", "Normal")}</div></div>`;
+  }
+
+  /* ---------- rules summary: lobby (live for the guest), confirmation and race ---------- */
+  const CANNON_LABEL = { normal: "Normal", total: "Guerra total" };
+  // m: { circuit, gameMode, cfg, career }
+  function rulesOf(m) {
+    const cfg = FMRules.sanitizeConfig(m.cfg);
+    const career = m.gameMode === "career";
+    const on = [];
+    const off = [];
+    list(FMRules.EXTRAS).forEach((e) => {
+      if (e.careerOnly && !career) return;
+      const active = e.options ? cfg.extras[e.id] !== "off" : FMRules.rule(m.career || null, cfg.extras, e.id);
+      if (active) on.push({ id: e.id, icon: e.icon, name: e.name + (e.options ? `: ${CANNON_LABEL[cfg.extras[e.id]]}` : ""), desc: e.desc });
+      else off.push(e.name);
+    });
+    if (career && cfg.shady) on.unshift({ id: "shady", icon: "🕶️", name: "Bajo la mesa", desc: "Piezas grises, sobornos y mercado negro. Sube la sospecha FIA." });
+    if (career && cfg.mgmt) on.unshift({ id: "mgmt", icon: "🏭", name: "Gestión de escudería", desc: "Presupuesto, mejoras, personal y patrocinios." });
+    const preset = FMRules.PRESETS.find((p) => p.id === cfg.preset);
+    return { easy: cfg.extras.easy, mode: career ? `Carrera ${preset ? preset.name : ""} · ${cfg.len} GP` : "Carrera rápida", on, off };
+  }
+  function rulesHtml(m, o) {
+    o = o || {};
+    const r = rulesOf(m);
+    const c = m.circuit;
+    const facts = [["Modo", r.mode], ["Circuito", c ? `${c.flag} ${c.gpName}` : "Por elegir"], ["Vueltas", c ? String(c.totalLaps) : "—"], ...list(o.facts)];
+    const row = (x) => `<li class="mx-rule${o.hot && o.hot.has(x.id) ? " is-hot" : ""}"><span class="mx-ico" aria-hidden="true">${esc(x.icon)}</span><span><b>${esc(x.name)}</b><small>${esc(x.desc)}</small></span></li>`;
+    const diff = { id: "easy", icon: "🎓", name: `Dificultad ${r.easy ? "Fácil" : "Normal"}`, desc: r.easy ? DIFF_TEXT.easy : DIFF_TEXT.normal };
+    const base = { id: "base", icon: "🛞", name: "Siempre: 2 compuestos en seco", desc: "Si no llueve, usa dos gomas distintas o recibes +15 s." };
+    return `<div class="mx-rules"><dl class="mx-facts">${facts.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join("")}</dl><ul class="mx-rule-list">${[diff, ...r.on, base].map(row).join("")}</ul><p class="mx-muted">${r.off.length ? `Apagado: ${esc(r.off.join(", "))}` : "Todos los extras están activos"}</p></div>`;
+  }
+  function rulesShort(m) {
+    const r = rulesOf(m);
+    return [r.easy ? "🎓 Fácil" : "🎓 Normal", ...r.on.map((x) => `${x.icon} ${x.name}`)].join(" · ");
+  }
+
+  // Rules window. With onOk it is a confirmation (two buttons), otherwise just a view.
+  let rulesClose = null;
+  function closeRules() {
+    const el = document.getElementById("rules-modal");
+    if (!el || el.classList.contains("hidden")) return;
+    el.classList.add("hidden");
+    const fn = rulesClose;
+    rulesClose = null;
+    if (fn) fn();
+  }
+  function openRules(o) {
+    const el = document.getElementById("rules-modal");
+    if (!el) return;
+    closeRules();
+    rulesClose = o.onClose || null;
+    document.getElementById("rules-title").textContent = o.title || "Reglas de esta carrera";
+    put(document.getElementById("rules-body"), rulesHtml(o.model, { facts: o.facts }));
+    const back = document.getElementById("btn-rules-back");
+    const ok = document.getElementById("btn-rules-ok");
+    back.classList.toggle("hidden", !o.onOk);
+    back.onclick = closeRules;
+    ok.textContent = o.onOk ? o.okText : "Cerrar";
+    ok.onclick = () => {
+      closeRules();
+      if (o.onOk) o.onOk();
+    };
+    el.classList.remove("hidden");
+    ok.focus({ preventScroll: true });
+  }
+
   function extrasHtml(extras, o) {
     o = o || {};
     const ex = extras || {};
@@ -203,7 +285,7 @@
         })}</div>`;
       })
       .join("");
-    return `<div class="mx-extras">${rows}</div>`;
+    return `<div class="mx-extras">${o.noDiff ? "" : difficultyHtml(ex.easy, o)}${rows}</div>`;
   }
 
   function configHtml(cfg, o) {
@@ -238,6 +320,7 @@
       )
       .join("");
     return `<div class="mx-config">
+      ${difficultyHtml(c.extras && c.extras.easy, { locked: lock })}
       <h4 class="mx-h4">Modo</h4>
       <div class="mx-presets">${presets}</div>
       <h4 class="mx-h4">Capas</h4>
@@ -245,7 +328,7 @@
       <h4 class="mx-h4">Duración</h4>
       <div class="mx-seg" role="group" aria-label="Duración">${lens}</div>
       <h4 class="mx-h4">Extras</h4>
-      ${extrasHtml(c.extras, { mgmt: !!c.mgmt, career: true, locked: lock })}
+      ${extrasHtml(c.extras, { mgmt: !!c.mgmt, career: true, locked: lock, noDiff: true })}
     </div>`;
   }
 
@@ -300,7 +383,7 @@
       })
       .join("");
     const left = `<section class="mx-col"><header class="mx-col-h"><h3 class="mx-h3">Circuito</h3>${btn({ attrs: { "data-m": "random" }, fk: "random", text: "Al azar", icon: "🎲" })}</header><div class="mx-scroll mx-circuit-grid">${cards}</div></section>`;
-    const right = `<section class="mx-col"><h3 class="mx-h3">Escudería</h3>${teamCards(m.teams, { selId: m.teamId })}<div class="mx-row">${btn({ cls: "mx-btn-primary", attrs: { "data-m": "myteam" }, fk: "myteam", text: "Crear mi escudería", icon: "＋" })}</div><h3 class="mx-h3">Extras</h3>${extrasHtml(m.extras, { mgmt: false, career: false })}</section>`;
+    const right = `<section class="mx-col">${difficultyHtml(m.extras && m.extras.easy)}<h3 class="mx-h3">Escudería</h3>${teamCards(m.teams, { selId: m.teamId })}<div class="mx-row">${btn({ cls: "mx-btn-primary", attrs: { "data-m": "myteam" }, fk: "myteam", text: "Crear mi escudería", icon: "＋" })}</div><h3 class="mx-h3">Extras</h3>${extrasHtml(m.extras, { mgmt: false, career: false, noDiff: true })}</section>`;
     put(el, `<div class="mx-split mx-quick">${left}${right}</div>`);
   }
 
@@ -595,11 +678,12 @@
         const pen = nz(set.pen, 0);
         const places = FMRules.puPlaces(pen);
         const chip = pen > 0 ? `<span class="mx-chip is-warn">Sanción: ${places >= FMRules.PU.back ? "desde el fondo" : "+" + places + " puestos"}</span>` : "";
+        const easy = !!(career.extras && career.extras.easy); // the engineer only advises in Easy
         const plan = FMRules.puAdvice(career, acc.teamId, idx, acc.budgetM).acts;
         const planTxt = plan.length ? planText(plan, set, quota) : "Todo en orden: no hace falta tocar nada.";
         const rows = FMRules.PARTS.map((_, i) => partRow(ctx, idx, set, i, quota)).join("");
         const rate = FMRules.puWearRate(0, nextCircuit, career.seasonLen);
-        return `<section class="mx-card"><header class="mx-card-h"><div><h3 class="mx-h3">${esc(d.code)}</h3><small>${esc(d.name)}</small></div>${chip}</header><div class="mx-parts-head">${buy(ctx, "pu-auto-" + idx, "Lo que haría tu ingeniero", { primary: true })}<small class="mx-muted">${esc(planTxt)}</small></div><div class="mx-parts">${rows}</div><p class="mx-muted">Próximo GP: gasta cerca de ${Math.round(rate)}% del motor</p></section>`;
+        return `<section class="mx-card"><header class="mx-card-h"><div><h3 class="mx-h3">${esc(d.code)}</h3><small>${esc(d.name)}</small></div>${chip}</header>${easy ? `<div class="mx-parts-head">${buy(ctx, "pu-auto-" + idx, "Lo que haría tu ingeniero", { primary: true })}<small class="mx-muted">${esc(planTxt)}</small></div>` : ""}<div class="mx-parts">${rows}</div><p class="mx-muted">Próximo GP: gasta cerca de ${Math.round(rate)}% del motor</p></section>`;
       })
       .join("");
     return `<div class="mx-scroll mx-parts-tab"><p class="mx-muted">Cada piloto tiene ${quota} unidades de cada pieza por temporada. Pasarse cuesta ${FMRules.PU.penStep} puestos por pieza en la siguiente parrilla; con ${FMRules.PU.penMax} o más sales último.</p><div class="mx-cards">${cars}</div></div>`;
@@ -796,7 +880,9 @@
       el,
       `<div class="mx-scroll mx-help"><div class="mx-cards">${[
         card("🌡️", "Ritmo y temperatura", "Empujar calienta la goma; desde 70° rinde cada vez menos y gasta más. Úsalo para atacar, defender o cerrar la carrera. Normal y Ahorrar enfrían."),
-        card("🛞", "Paradas", "Usa 2 compuestos distintos en seco o te penalizan +15 s. Los planes de un clic (Seguro, Equilibrado, Agresivo) arman la estrategia en segundos."),
+        card("🛞", "Paradas", "Usa 2 compuestos distintos en seco o te penalizan +15 s. En Fácil hay planes de un clic (Seguro, Equilibrado, Agresivo); en Normal eliges la salida y añades cada parada."),
+        card("🎓", "Dificultad", "Fácil: planes sugeridos, goma recomendada y la radio te dice cuándo parar. Normal: ves los mismos datos, pero nadie te dice qué hacer. Los rivales son iguales en las dos. En 2 jugadores la elige el anfitrión."),
+        card("📖", "Reglas", "El botón Reglas muestra en cualquier momento de la carrera qué extras y sanciones están activos."),
         card("📻", "Radio", "La radio te pide decidir con 1 y 2. Si no contestas, la carrera sigue igual o se elige lo prudente."),
         card("🛡️", "Defender", "Cierra la puerta una vuelta. Cuesta 0,5 s por vuelta y goma; luego hay 2 vueltas de espera."),
         card("🌧️", "Lluvia", "Cuando llueve, elige intermedios o lluvia según la pista. Revisa el pronóstico antes de la carrera."),
@@ -893,6 +979,13 @@
     report,
     teamCards,
     extrasHtml,
+    difficultyHtml,
+    PLAN_HINT,
+    rulesOf,
+    rulesHtml,
+    rulesShort,
+    openRules,
+    closeRules,
     configHtml,
     money,
     actText,

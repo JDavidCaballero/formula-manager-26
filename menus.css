@@ -428,3 +428,32 @@
 .mx-vol-row input[type="range"] { width: 100%; min-height: 32px; accent-color: var(--green, #00e5a0); }
 .mx-vol-row output { text-align: right; font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
 .mx-vol-row input[type="range"]:focus-visible { outline: 2px solid #ffffff; outline-offset: 2px; }
+
+/* Difficulty and rules summary (lobby, confirmation and race) */
+.gp-diff { margin-bottom: 10px; }
+.mx-rules { display: flex; flex-direction: column; gap: 12px; }
+.mx-facts { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; }
+.mx-facts > div { flex: 1 1 130px; min-width: 0; padding: 8px 12px; border-radius: 8px; background: #121723; border: 1px solid var(--border); }
+.mx-facts dt { font-size: 11.5px; color: var(--muted); }
+.mx-facts dd { margin: 2px 0 0; font-size: 14px; font-weight: 700; overflow-wrap: anywhere; }
+.mx-rule-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(260px, 100%), 1fr)); gap: 8px; }
+.mx-rule { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border-radius: 10px; background: var(--panel); border: 1px solid var(--border); }
+.mx-rule .mx-ico { margin: 0; font-size: 18px; }
+.mx-rule b { display: block; font-size: 14px; }
+.mx-rule small { display: block; margin-top: 2px; color: var(--muted); font-size: 12.5px; line-height: 1.35; }
+.mx-rule.is-hot { border-color: var(--yellow); background: rgba(255, 209, 102, 0.1); }
+.modal-rules { width: min(680px, 95vw); overflow: hidden; }
+.rules-body { padding: 16px 20px; overflow-y: auto; min-height: 0; }
+.modal-rules .modal-footer { gap: 10px; }
+.rules-chip { cursor: pointer; }
+.rules-chip:hover { border-color: var(--green); }
+.lb-livetag { font-size: 11px; color: var(--green); margin-left: 6px; }
+.lb-duel { flex-direction: column; align-items: center; gap: 6px; }
+.lb-rules {
+  display: flex; align-items: center; gap: 10px; width: 100%; max-width: 1100px; min-height: 32px; padding: 5px 12px;
+  background: #121723; border: 1px solid var(--border); border-radius: 8px; color: var(--text); font: 600 12.5px/1.35 var(--font-ui); text-align: left; cursor: pointer;
+}
+.lb-rules[hidden] { display: none; }
+.lb-rules:hover { border-color: var(--green); }
+.lb-rules b { flex-shrink: 0; }
+.lb-rules span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #d6deeb; }

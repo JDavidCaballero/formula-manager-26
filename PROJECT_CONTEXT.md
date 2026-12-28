@@ -27,7 +27,7 @@ Formas de abrir / compartir:
 | `race.css` | Aspecto del muro en carrera: barra, torre, tarjetas, decisión de radio y pausa. |
 | `menus.js`, `menus.css` | `FMMenus`: vistas de inicio, carrera rápida, nueva carrera, gestión, informe y consejo. Solo dibuja; los clics salen por `data-m`. |
 | `mobile.js`, `mobile.css` | `FMMobile`: celulares y tabletas (≤1024 px de ancho, ≤540 de alto o táctil ≤1400). Pone las clases `mob`, `mob-p`, `mob-l` y `mob-wide` en `<html>`; todo el CSS móvil cuelga de ellas, así que el escritorio no cambia. Paneles de carrera (`data-mpane`), gestos del mapa 2D y límite de resolución. |
-| `lobby-core.js`, `lobby-ui.js` | Estado y pantallas de la sala 2J (protocolo PV=5). El anfitrión valida cada acción del invitado. |
+| `lobby-core.js`, `lobby-ui.js` | Estado y pantallas de la sala 2J (protocolo PV=6). El anfitrión valida cada acción del invitado. |
 | `engine.js` | Motor principal a 60 FPS: Carrera rápida y Modo Carrera, **Modo My Team** (Escudería #12 local + Escudería #13 invitada = hasta 26 monoplazas), sincronización P2P a 15 Hz con extrapolación suave a 60 FPS en el invitado, instalación PWA (`beforeinstallprompt`) y exportador de logs JSON. |
 | `manifest.json`, `sw.js`, `icon.svg` | Instalación como **Desktop PWA** standalone en Windows y Mac con caché offline (excluyendo tráfico WebRTC/PeerJS). |
 | `Jugar_FM26_Windows.bat`, `Jugar_FM26_Mac.command` | Lanzadores nativos en 1 clic para Windows (Python o servidor HTTP PowerShell integrado + Edge/Chrome `--app`) y macOS. |

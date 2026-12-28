@@ -42,7 +42,7 @@
     { id: "oil", icon: "🛢️", name: "Mancha de aceite", desc: "Se paga con la barra de caos. Quien pise la mancha puede patinar, tú también." },
     { id: "reverseTop8", icon: "🔄", name: "Parrilla invertida", desc: "Los 8 primeros invierten su parrilla tras la Q3." },
     { id: "noDRS", icon: "🚫", name: "Sin DRS", desc: "Adelantar cuesta más." },
-    { id: "twoStopsDry", icon: "🔧", name: "2 paradas obligatorias", desc: "En seco hay que parar al menos dos veces." },
+    { id: "twoStopsDry", icon: "🔧", name: "2 paradas obligatorias", desc: "En seco hay que parar al menos dos veces o recibes +20 s." },
     { id: "qualy", icon: "⏱️", name: "Clasificación Q3", desc: "La parrilla se decide en clasificación." },
     { id: "crazyRain", icon: "🌧️", name: "Lluvia loca", desc: "Lloverá seguro, pero nadie sabe cuándo." },
     { id: "equalCars", icon: "⚖️", name: "Autos iguales", desc: "Todos los equipos tienen el mismo coche base." },
@@ -67,9 +67,10 @@
 
   // ---------- Config ----------
 
+  // `easy` is the difficulty: true = the engineer suggests plans and stops, false (default, old saves too) = Normal.
   function sanitizeExtras(x) {
     const src = isObj(x) ? x : {};
-    const out = {};
+    const out = { easy: src.easy === true };
     for (const e of EXTRAS) {
       if (e.id === "cannon") out.cannon = e.options.includes(src.cannon) ? src.cannon : "off";
       else out[e.id] = src[e.id] === true;

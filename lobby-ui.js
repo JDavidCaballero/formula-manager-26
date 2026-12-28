@@ -23,6 +23,9 @@
   let liveCircuitId;
   let liveTimer = null;
   let lastWeatherSig = "";
+  let confirmKey = null; // strategy step whose "ready" confirmation is on screen
+  let seenRules = null; // rules the guest saw in the last render of the circuit step
+  let hotRules = new Set();
   let discArmed = false;
   let discTimer = null;
   let toastTimer = null;
@@ -243,6 +246,7 @@
     <button type="button" class="btn-myteam-open" id="lb-teams-myteam" data-act="myteam">✨ Mi Escudería (My Team)</button>
   </div>
   <p class="lb-note" id="lb-locked-note" hidden>🔒 Escuderías fijadas para la temporada</p>
+  <div id="lb-locked-diff" hidden></div>
   <div class="team-grid lb-team-grid" id="lb-team-grid"></div>
   <div class="lb-team-live" id="lb-team-live" hidden></div>
 </section>
@@ -298,7 +302,8 @@
   <div class="lb-chip" id="lb-chip-host" data-side="host"><span class="lb-chip-sw" aria-hidden="true"></span><span class="lb-chip-txt"><strong class="lb-chip-who"></strong><small class="lb-chip-team"></small></span><span class="lb-chip-st"></span></div>
   <div class="lb-react-bar" id="lb-react-bar" role="group" aria-label="Reacciones"></div>
   <div class="lb-chip" id="lb-chip-guest" data-side="guest"><span class="lb-chip-sw" aria-hidden="true"></span><span class="lb-chip-txt"><strong class="lb-chip-who"></strong><small class="lb-chip-team"></small></span><span class="lb-chip-st"></span></div>
-</div>`;
+</div>
+<button type="button" class="lb-rules" id="lb-rules" data-m="rules" hidden><b>📖 Reglas</b><span id="lb-rules-txt"></span></button>`;
 
   /* ---------- lifecycle ---------- */
   function init(actions) {
@@ -395,8 +400,11 @@
     const stage = S.stage && STEP_OF[S.stage] ? S.stage : "room";
     const teams = A.teams ? A.teams() || [] : [];
     renderConn(m.net);
+    if (confirmKey && (S.key !== confirmKey || own.ready)) FMMenus.closeRules();
     if (stage !== lastStage) {
       lastStage = stage;
+      if (stage === "room") { seenRules = null; hotRules = new Set(); }
+      FMMenus.closeRules();
       const st = $("lb-stage");
       if (st) st.scrollTop = 0;
     }
@@ -479,10 +487,13 @@
     const cfg = FMRules.sanitizeConfig(S.cfg);
     const career = gm === "career";
     const locked = !isHost || busy || !!S.teamsLocked;
+    if (!isHost) trackRules(S);
     setSec(
       $("lb-config"),
-      sigOf([gm, cfg, locked]),
-      `<h3>${isHost ? "Reglas de la partida" : "Reglas que elige el anfitrión"}</h3>` +
+      sigOf(isHost ? [gm, cfg, locked] : [gm, cfg, S.circuitId, [...hotRules]]),
+      !isHost
+        ? `<h3>Reglas que elige el anfitrión <span class="lb-livetag">EN VIVO</span></h3>` + FMMenus.rulesHtml(rulesM(S), { hot: hotRules })
+        : `<h3>Reglas de la partida</h3>` +
         (career ? FMMenus.configHtml(cfg, { locked }) : FMMenus.extrasHtml(cfg.extras, { mgmt: false, career: false, locked }))
     );
 
@@ -527,6 +538,24 @@
     const side = $("lb-side");
     setHidden(side, isHost);
     if (!isHost) renderSide(S, own, teams);
+  }
+  function rulesM(S) {
+    return { ...A.rulesModel(), circuit: circuitOf(S.circuitId) };
+  }
+  // Guest: say and highlight what the host just changed
+  function trackRules(S) {
+    const r = FMMenus.rulesOf(rulesM(S));
+    const now = new Map([["mode", r.mode], ["easy", `Dificultad ${r.easy ? "Fácil" : "Normal"}`], ...r.on.map((x) => [x.id, x.name])]);
+    const old = seenRules;
+    seenRules = now;
+    if (!old) return;
+    const added = [...now].filter(([id, name]) => old.get(id) !== name);
+    const gone = [...old].filter(([id]) => !now.has(id));
+    if (!added.length && !gone.length) return;
+    hotRules = new Set(added.map(([id]) => id));
+    const names = (l) => l.map(([, name]) => name).join(", ");
+    if (added.length + gone.length > 3) toast(`El anfitrión cambió las reglas: ${r.mode}`, "info");
+    else toast(["El anfitrión", added.length ? `puso ${names(added)}` : "", added.length && gone.length ? "y" : "", gone.length ? `quitó ${names(gone)}` : ""].filter(Boolean).join(" "), "info");
   }
   function calTitle(gm, n) {
     return `Elige el circuito (${n} disponibles)`;
@@ -597,6 +626,9 @@
     const guestLive = isGuest && coop;
     setText($("lb-teams-title"), coop ? (isGuest ? "Tu muro cooperativo" : "Elige la escudería del equipo") : "Elige tu escudería");
     setHidden($("lb-locked-note"), !S.teamsLocked);
+    const diffOn = !!S.teamsLocked && !isGuest;
+    setHidden($("lb-locked-diff"), !diffOn);
+    if (diffOn) setSec($("lb-locked-diff"), sigOf([easyOf(S)]), FMMenus.difficultyHtml(easyOf(S), { locked: !!S.host.ready && !S.teamsLocked }));
     const grid = $("lb-team-grid");
     const live = $("lb-team-live");
     setHidden(grid, guestLive);
@@ -633,12 +665,12 @@
     const pl = $("lb-planner");
     setSec(
       pl,
-      sigOf({ role: m.role, coop, L, wet, dis, team: team && team.id, drivers: team ? (team.drivers || []).map((d) => [d.code, d.num, d.name, d.traits]) : null, plans: editable.map((i) => plans[i] || null) }),
+      sigOf({ role: m.role, coop, L, easy: easyOf(S), wet, dis, team: team && team.id, drivers: team ? (team.drivers || []).map((d) => [d.code, d.num, d.name, d.traits]) : null, plans: editable.map((i) => plans[i] || null) }),
       team
         ? editable.map((i) => planCardHtml(i, team, plans[i], L, wet, dis)).join("")
         : `<p class="lb-sub">Elige una escudería para planear las paradas.</p>`
     );
-    setText($("lb-plan-hint"), myReady ? "Plan bloqueado · pulsa Editar para cambiarlo" : wet ? "Lluvia prevista: solo neumáticos de mojado al inicio" : "Bosquejo inicial · tú decides en vivo");
+    setText($("lb-plan-hint"), myReady ? "Plan bloqueado · pulsa Editar para cambiarlo" : wet ? "Lluvia prevista: solo neumáticos de mojado al inicio" : easyOf(S) ? "Bosquejo inicial · tú decides en vivo" : FMMenus.PLAN_HINT);
     const partner = $("lb-partner");
     setHidden(partner, !coop);
     if (coop && team) {
@@ -684,6 +716,7 @@
     setText($("lb-radar-note"), coop ? "Mismo pronóstico para los dos" : "Mismo clima real; cada uno lo lee con su propio radar");
   }
   // One-click plan from the race forecast (same rules as the host's game screen)
+  const easyOf = (S) => !!(S && S.cfg && S.cfg.extras && S.cfg.extras.easy);
   const PRESET_LABEL = { safe: "Seguro", balanced: "Equilibrado", push: "Agresivo" };
   function presetPlanFor(kind) {
     const S = lastS;
@@ -740,7 +773,7 @@
           ${stops.length < 3 ? `<button type="button" class="plan-add-btn" data-pact="add" data-idx="${i}" data-fk="add${i}" ${dd}>+ Parada</button>` : ""}
         </div>
       </div>
-      <div class="plan-presets" role="group" aria-label="Planes de un clic">${presetHtml}</div>
+      ${easyOf(lastS) ? `<div class="plan-presets" role="group" aria-label="Planes de un clic">${presetHtml}</div>` : ""}
       ${stintBarHtml(p, L)}
       <p class="plan-warn">${esc(FMRace.planWarning(TIRES, stintsOf(p, L), (circuitOf(lastS && lastS.circuitId) || {}).wearFactor || 1))}</p>
       <div class="plan-stops">${stopsHtml}</div>
@@ -886,6 +919,10 @@
     const duel = $("lb-duel");
     const off = stage === "room";
     setOn(duel, "is-off", off);
+    // The circuit step already shows the rules in full
+    const rulesOff = off || stage === "circuit";
+    setHidden($("lb-rules"), rulesOff);
+    if (!rulesOff) setText($("lb-rules-txt"), FMMenus.rulesShort(rulesM(S)));
     if (off) return;
     const coop = S.mpMode === "coop";
     ["host", "guest"].forEach((side) => {
@@ -1061,7 +1098,29 @@
       A.setReady(false);
       return;
     }
-    A.setReady(!(model.own && model.own.ready));
+    const ready = !!(model.own && model.own.ready);
+    if (!ready && model.snap && model.snap.stage === "strategy") {
+      confirmRace();
+      return;
+    }
+    A.setReady(!ready);
+  }
+  // Last look at what is about to be raced; each player confirms it on their side
+  function confirmRace() {
+    const S = lastS;
+    const teams = A.teams ? A.teams() || [] : [];
+    const name = (id) => (findTeam(id, teams, S, model.own) || {}).name || "Sin escudería";
+    const facts = S.mpMode === "coop" ? [["Equipo", `${name(S.host.teamId)} (cooperativo)`]] : [["Anfitrión", name(S.host.teamId)], ["Invitado", name(S.guest.teamId)]];
+    if (S.round) facts.unshift(["Ronda", `${num(S.round.n)}/${num(S.round.total)}`]);
+    FMMenus.openRules({
+      model: rulesM(S),
+      title: "Esto es lo que van a correr",
+      facts,
+      okText: "✅ Confirmar y correr",
+      onOk: () => A.setReady(true),
+      onClose: () => { confirmKey = null; },
+    });
+    confirmKey = S.key;
   }
   function onClick(e) {
     const t = e.target.closest("button, [role='button']");

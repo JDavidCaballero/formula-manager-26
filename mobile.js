@@ -282,7 +282,7 @@
     }
     if (tab) tab.addEventListener("click", () => tab.classList.remove("is-alert"));
 
-    // Touch screens have no hover: a tap shows the text of traits and engine parts
+    // Touch screens have no hover: a tap shows the text of engine parts (trait pills use tips.js)
     let start = null;
     document.addEventListener("touchstart", (e) => {
       const t = e.touches[0];
@@ -292,8 +292,8 @@
       const t = e.changedTouches[0];
       if (!on || !start || Math.hypot(t.clientX - start.x, t.clientY - start.y) > 12) return;
       const hit = document.elementFromPoint(t.clientX, t.clientY);
-      const tip = hit && hit.closest && hit.closest(".trait-pill, .mx-parts [title]");
-      if (tip) toast(tip.dataset.tip || tip.title, false);
+      const tip = hit && hit.closest && hit.closest(".mx-parts [title]");
+      if (tip) toast(tip.title, false);
     }, { passive: true });
 
     const panel = document.querySelector(".track-panel");

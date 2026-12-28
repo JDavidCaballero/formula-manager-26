@@ -298,7 +298,7 @@
 .rd-btn .rd-label { white-space: normal; line-height: 1.2; }
 .rd-btn:hover { background: #222b3e; }
 .rd-a { border-color: var(--yellow); }
-.rd-b { border-color: #4f6082; }
+.rd-b, .rd.is-open .rd-a { border-color: #4f6082; }
 .rd kbd, .rd-btn kbd, .pause-keys kbd {
   flex-shrink: 0;
   font-family: var(--font-mono);

@@ -369,7 +369,7 @@
   let netCanBuy = false;
   let netSeasonEnd = false;
   let quickExtras = FMRules.sanitizeExtras({});
-  let newCfg = FMRules.sanitizeConfig(FMRules.PRESETS[1]);
+  let newCfg = FMRules.sanitizeConfig({ ...FMRules.PRESETS[1], preset: FMRules.PRESETS[1].id });
   let seasonEnd = null; // { offers, jobId, extras } while the council is open
   let guestForecast = null; // radar of the rival guest, same real weather
   let selectedCircuitIdx = 0;
@@ -635,6 +635,10 @@
   }
   function ruleOn(id) {
     return FMRules.rule(champ, curExtras(), id);
+  }
+  // Difficulty: Easy = the engineer suggests plans, tires and stops. Normal = only facts and open questions.
+  function easyMode() {
+    return curExtras().easy === true;
   }
   function cannonMode() {
     return curExtras().cannon || "off";
@@ -1075,6 +1079,10 @@
     });
   }
   const PRESET_LABEL = { safe: "Seguro", balanced: "Equilibrado", push: "Agresivo" };
+  // What a driver starts with: the suggested plan in Easy, just a start tire in Normal
+  function startPlanFor(circuit, wp) {
+    return easyMode() ? presetFor(circuit, wp, "balanced") : FMPlanner.buildDefaultPlan(circuit, wp);
+  }
   function samePlan(a, b) {
     const norm = (p) => JSON.stringify({ s: p.startTire, t: p.stops.map((x) => [x.lap, x.tire]) });
     return norm(a) === norm(b);
@@ -1083,7 +1091,7 @@
   function refreshForecastAndPlans(circuit, keepPlans = false) {
     pendingForecast = radarFor(circuit, radarTeam(getLocalTeam().id), true);
     if (!keepPlans) {
-      driverPlans = [presetFor(circuit, pendingForecast, "balanced"), presetFor(circuit, pendingForecast, "balanced")];
+      driverPlans = [startPlanFor(circuit, pendingForecast), startPlanFor(circuit, pendingForecast)];
     }
     if (screen === "gp") renderGpScreen();
   }
@@ -1261,7 +1269,11 @@
     document.getElementById("wiz-context-chips").innerHTML = `
       <span class="w-chip">${circuit.name} · ${circuit.totalLaps} vueltas</span>
       <span class="w-chip w-team">${esc(team.name)}</span>
+      <button type="button" class="w-chip rules-chip" data-m="rules">📖 Reglas</button>
     `;
+    const easy = easyMode();
+    document.getElementById("gp-diff").innerHTML = FMMenus.difficultyHtml(easy, { locked: mpSession.role !== "none" });
+    document.getElementById("gp-plan-hint").textContent = easy ? "Bosquejo inicial — tú decides en vivo" : FMMenus.PLAN_HINT;
     {
     const planWrap = document.getElementById("strategy-planner");
     planWrap.innerHTML = "";
@@ -1294,9 +1306,9 @@
             ${plan.stops.length < 3 ? `<button type="button" class="plan-add-btn" id="st-add-${idx}">+ Parada</button>` : ""}
           </div>
         </div>
-        <div class="plan-presets" role="group" aria-label="Planes de un clic">
+        ${easy ? `<div class="plan-presets" role="group" aria-label="Planes de un clic">
           ${Object.keys(PRESET_LABEL).map((k) => `<button type="button" data-pk="${k}" class="${samePlan(plan, presetFor(circuit, pendingForecast, k)) ? "is-on" : ""}">${PRESET_LABEL[k]}</button>`).join("")}
-        </div>
+        </div>` : ""}
         <div class="stint-bar">
           ${stints.map((s) => `<div class="stint-seg" style="flex:${s.len};background:${TIRES[s.tire].color}">${s.tire} (V${s.from}-${s.to})</div>`).join("")}
         </div>
@@ -1420,7 +1432,7 @@
   function patchConfig(cfg, act, d) {
     if (act === "preset") {
       const p = FMRules.PRESETS.find((x) => x.id === d.id);
-      return p ? FMRules.sanitizeConfig({ ...p, preset: p.id }) : cfg;
+      return p ? FMRules.sanitizeConfig({ ...p, preset: p.id, extras: { ...p.extras, easy: cfg.extras.easy } }) : cfg; // a preset keeps the difficulty
     }
     if (act === "layer") {
       const on = d.val === "1";
@@ -1434,6 +1446,43 @@
   }
   function patchExtras(extras, d) {
     return FMRules.sanitizeExtras({ ...extras, [d.id]: d.id === "cannon" ? d.val : d.val === "1" || d.val === "true" });
+  }
+
+  // Everything about to be played or being played, for the rules window (host, guest and solo)
+  function rulesModel() {
+    const guest = mpSession.role === "guest";
+    const snap = lobby.core ? lobby.core.snap() : null;
+    return {
+      circuit: currentCircuit,
+      gameMode,
+      cfg: guest ? { ...newCfg, extras: curExtras() } : lobbyCfg(),
+      // Rules voted by the FIA council only exist once a season is running
+      career: snap && !snap.teamsLocked ? null : viewCareer(),
+    };
+  }
+  // In solo the race waits while the rules are open; in 2P it goes on
+  function openRules() {
+    const st = setupModal.classList.contains("hidden") && mpSession.role === "none" ? state : null;
+    const wasPaused = st ? st.paused : false;
+    if (st) st.paused = true;
+    FMMenus.openRules({ model: rulesModel(), onClose: () => { if (st && st === state) st.paused = wasPaused; } });
+  }
+  ["btn-race-rules", "mob-rules", "btn-pause-rules"].forEach((id) => { document.getElementById(id).onclick = openRules; });
+
+  // Solo: the difficulty can change before any GP. Plans the player edited by hand are kept.
+  function setDifficulty(easy) {
+    if (mpSession.role !== "none" || easyMode() === easy) return;
+    const auto = driverPlans.map((p) => samePlan(p, startPlanFor(currentCircuit, pendingForecast)));
+    if (champ) {
+      champ.extras.easy = easy;
+      saveCareer();
+    } else {
+      quickExtras = { ...quickExtras, easy };
+      prefs.extras = quickExtras;
+      savePrefs();
+    }
+    driverPlans = driverPlans.map((p, i) => (auto[i] ? startPlanFor(currentCircuit, pendingForecast) : p));
+    renderGpScreen();
   }
 
   function showInfo(kind) {
@@ -1457,6 +1506,7 @@
     if (act === "manage") return openFactoryModal(d.tab);
     if (act === "tab") { manageTab = d.id; return renderCareerViews(); }
     if (act === "standings") return showStandingsModal();
+    if (act === "rules") return openRules();
     if (act === "job" && seasonEnd) { seasonEnd.jobId = d.id; return renderCouncil(); }
     if (act === "extra" && seasonEnd && el.closest("#fia-vote-modal")) {
       seasonEnd.extras = FMRules.sanitizeConfig({ ...champ, extras: patchExtras(seasonEnd.extras, d) }).extras;
@@ -1483,6 +1533,7 @@
       setCircuit(CIRCUITS[idx]);
       return renderScreen();
     }
+    if (screen === "gp" && act === "extra" && d.id === "easy") return setDifficulty(d.val === "1");
     if (screen === "quick" && act === "extra") {
       quickExtras = patchExtras(quickExtras, d);
       cachedCircuitWeather = { circuitId: null, actual: null };
@@ -3029,6 +3080,7 @@
     });
   }
   function buildDriverCards() {
+    document.getElementById("btn-race-rules").textContent = `📖 Reglas · ${easyMode() ? "Fácil" : "Normal"}`;
     closeCaosSheet(); // gives the sheet node back to .track-panel before innerHTML wipes the cards
     elDriverCards.innerHTML = "";
     const career = viewCareer();
@@ -3389,8 +3441,8 @@
         holdBtn.textContent = c.holdPosition ? "Sin atacar" : "No atacar";
       }
 
-      // Recommended tire marker
-      const rec = recTire(c);
+      // Recommended tire marker (Easy only)
+      const rec = easyMode() ? recTire(c) : null;
       const card = document.getElementById(`card-${c.id}`);
       card.querySelectorAll(".tire-pick button").forEach((b) => {
         const isRec = b.dataset.tire === rec;
@@ -3499,6 +3551,7 @@
   function showRedFlagModal(reason) {
     document.getElementById("redflag-reason").textContent = `${reason} · gomas gratis`;
     const wrap = document.getElementById("redflag-tires");
+    const easy = easyMode();
     wrap.innerHTML = "";
     const isGuest = mpSession.role === "guest";
     const resumeBtn = document.getElementById("btn-redflag-resume");
@@ -3514,14 +3567,15 @@
     const lapsToGo = Math.max(0, currentCircuit.totalLaps - Math.max(...state.cars.map((c) => c.lap)));
     document.getElementById("redflag-hint").textContent = `Quedan ${lapsToGo} ${lapsToGo === 1 ? "vuelta" : "vueltas"}. Elige las gomas para el relanzamiento. No pierdes tiempo.`;
     pCars.forEach((c, idx) => {
-      redFlagChoice[idx] = bestTire(c);
+      // Normal: keep the compound on the car (or the first one offered); the player picks
+      redFlagChoice[idx] = easy ? bestTire(c) : opts.includes(c.tire) ? c.tire : opts[0];
       if (isGuest) sendGuestPlayerCmd(c, "rfTire", redFlagChoice[idx]);
       const row = document.createElement("div");
       row.className = "st-row";
       row.innerHTML = `<span>#${c.num} ${esc(c.name)} (actual: ${c.tire} ${Math.round(c.tireLife)}%)</span>`;
       const picks = document.createElement("div");
       picks.className = "tire-pick";
-      const recTyre = recTire(c);
+      const recTyre = easy ? recTire(c) : null;
       opts.forEach((t) => {
         const b = document.createElement("button");
         b.textContent = t;
@@ -3863,7 +3917,7 @@
       if (opt === "a") executeRetire(c, true);
     } else if (d.kind === "box") {
       if (opt === "a") {
-        c.nextTire = d.tire;
+        if (easyMode() || d.why === "plan") c.nextTire = d.tire; // else the tire the player has selected
         if (!c.pitQueued && c.pitState === "TRACK") executeBoxOrder(c, true);
       }
     } else if (d.kind === "swap") {
@@ -3932,6 +3986,7 @@
       if (d.kind === "box") {
         d.pos = estRejoinPos(c);
         d.loss = Math.round(pitLossNow());
+        if (d.why !== "plan" && !easyMode()) d.tire = c.nextTire;
       }
       d.left -= dt;
       if (d.left > 0) return;
@@ -3971,8 +4026,19 @@
     const mate = state.cars.find((x) => x.teamId === c.teamId && x !== c);
     const mateBehind = !!mate && !mate.dnf && !mate.finished && mate.pitState === "TRACK"
       && mate.progress < c.progress && (c.progress - mate.progress) * cir.baseLapSec < 1.25;
-    const best = bestTire(c);
-    const cands = [
+    const easy = easyMode();
+    const best = easy ? bestTire(c) : c.nextTire;
+    // Normal only asks about things already happening on track or in the player's own plan, whether or
+    // not a stop pays off. The undercut and the coming rain are left for the player to spot.
+    const cands = !easy ? [
+      { key: `rainNow:${pit}`, ok: !c.pitQueued && lapsRem >= 1 && state.weather >= WET_LIGHT && dryTire, why: "rainNow", tire: best },
+      { key: `dry:${pit}`, ok: !c.pitQueued && lapsRem >= 1 && state.weather < 0.2 && wetTire, why: "dry", tire: best },
+      { key: state.safetyCar ? "neutral:sc" : "neutral:vsc", ok: !c.pitQueued && lapsRem >= 2 && (state.safetyCar || state.vsc), why: state.safetyCar ? "sc" : "vsc", tire: best },
+      { key: `worn:${pit}`, ok: !c.pitQueued && lapsRem >= 2 && c.tireLife < 26, why: "worn", tire: best },
+      { key: `plan:${pit}`, ok: !c.pitQueued && !!stop && c.lap === stop.lap && !c.alertedStops.has(pit), why: "plan", tire: stop ? stop.tire : "M", n: stop ? stop.lap : 0 },
+      { key: "swap:0", ok: mateBehind && c.orderCooldown <= 0, kind: "swap", other: mate ? mate.code : "" },
+      retireCand(c, lapsRem),
+    ] : [
       { key: `rainNow:${pit}`, ok: !c.pitQueued && lapsRem >= 1 && state.weather >= WET_LIGHT && dryTire, why: "rainNow", tire: best },
       { key: `dry:${pit}`, ok: !c.pitQueued && lapsRem >= 1 && state.weather < 0.2 && wetTire && radarAt(c.lap + 1) < WET_LIGHT, why: "dry", tire: best },
       { key: state.safetyCar ? "neutral:sc" : "neutral:vsc", ok: !c.pitQueued && lapsRem >= 3 && (state.safetyCar || state.vsc) && c.lap >= 3
@@ -3991,7 +4057,7 @@
     for (const k of cands) {
       if (!k.ok || c.asked.includes(k.key)) continue;
       // Do not ask about a box that changes nothing
-      if (!k.kind && k.why !== "plan" && k.tire === c.tire && c.tireLife > 70) continue;
+      if (easy && !k.kind && k.why !== "plan" && k.tire === c.tire && c.tireLife > 70) continue;
       c.asked.push(k.key);
       if (c.asked.length > 40) c.asked.shift();
       if (k.why === "plan") {
@@ -4000,7 +4066,7 @@
       }
       if (k.kind === "swap") openDecision(c, { kind: "swap", other: k.other });
       else if (k.kind === "retire") openDecision(c, { kind: "retire", pos: k.pos, part: k.part, n: k.n });
-      else openDecision(c, { kind: "box", why: k.why, tire: k.tire, other: k.other || "" });
+      else openDecision(c, { kind: "box", why: k.why, tire: k.tire, other: k.other || "", n: k.n || 0 });
       return;
     }
   }
@@ -4429,7 +4495,7 @@
     if (state.weather >= WET_LIGHT) state.hadRain = true;
     if (prevW < WET_LIGHT && state.weather >= WET_LIGHT) {
       logEvent("WEATHER_RAIN_START", null, { weather: Number(state.weather.toFixed(3)) });
-      addRadio("🌧️ CLIMA", `¡Empieza a llover en ${cir.country}! Los Intermedios (I) ya ganan tiempo.`, "rain");
+      addRadio("🌧️ CLIMA", `¡Empieza a llover en ${cir.country}!${easyMode() ? " Los Intermedios (I) ya ganan tiempo." : ""}`, "rain");
     } else if (prevW >= WET_LIGHT && state.weather < WET_LIGHT) {
       logEvent("WEATHER_RAIN_END", null, { weather: Number(state.weather.toFixed(3)) });
       addRadio("☀️ CLIMA", `¡Deja de llover en ${cir.country}! La pista se seca rápido.`, "rain");
@@ -4935,7 +5001,7 @@
 
       if (c.isPlayer && !c.warnedTire && c.tireLife < 24 && c.lap < cir.totalLaps) {
         c.warnedTire = true;
-        addRadio("📻 " + c.code, `"¡Mis gomas ${TIRES[c.tire].name} están muertas (${Math.round(c.tireLife)}%)! Necesito boxes."`, "warn");
+        addRadio("📻 " + c.code, `"¡Mis gomas ${TIRES[c.tire].name} están muertas (${Math.round(c.tireLife)}%)!${easyMode() ? " Necesito boxes." : ""}"`, "warn");
       }
 
       const prevFrac = ((prevProg % 1) + 1) % 1;
@@ -5327,13 +5393,13 @@
           if (!pauseModal.classList.contains("hidden")) closePauseMenu();
           if (!liveStrategyModal.classList.contains("hidden")) document.getElementById("btn-live-strat-close").click();
         }
-        const t = FMRace.decisionText(d, c.code);
-        raceUi.rdTitle.textContent = t.title;
-        raceUi.rdA.querySelector(".rd-label").textContent = t.a;
-        raceUi.rdB.querySelector(".rd-label").textContent = t.b;
+        if (mpSession.role !== "none") FMMenus.closeRules();
+        raceUi.rd.classList.toggle("is-open", !easyMode()); // open question: no button stands out
       }
-      const text = FMRace.decisionText(d, c.code).text; // the pit estimate changes while it is open
-      if (raceUi.rdText.textContent !== text) raceUi.rdText.textContent = text;
+      // The pit estimate (Easy) and the selected tire (Normal) change while it is open
+      const t = FMRace.decisionText(d, c.code, !easyMode());
+      [[raceUi.rdTitle, t.title], [raceUi.rdText, t.text], [raceUi.rdA.querySelector(".rd-label"), t.a], [raceUi.rdB.querySelector(".rd-label"), t.b]]
+        .forEach(([el, s]) => { if (el.textContent !== s) el.textContent = s; });
       raceUi.rdFill.style.width = `${Math.max(0, Math.min(100, (d.left / RK.DEC_SEC) * 100))}%`;
       raceUi.rdNote.textContent = "La carrera baja a 1x mientras decides";
       raceUi.rdNote.classList.toggle("hidden", !(spd > 1));
@@ -7527,6 +7593,7 @@
   }
 
   function lobbyClose() {
+    FMMenus.closeRules();
     if (window.FMLobbyUI) FMLobbyUI.close();
   }
 
@@ -8078,7 +8145,15 @@
   function lobbyApplyFormat(patch) {
     if (mpSession.role !== "host" || !lobby.core || !patch) return;
     const snap = lobby.core.snap();
-    if (!snap || snap.teamsLocked || !["room", "circuit"].includes(snap.stage)) return;
+    if (!snap) return;
+    if (snap.teamsLocked) {
+      if (patch.act === "extra" && patch.d.id === "easy" && champ && lobby.core.setEasy(patch.d.val === "1")) {
+        champ.extras.easy = patch.d.val === "1";
+        saveCareer();
+      }
+      return;
+    }
+    if (!["room", "circuit"].includes(snap.stage)) return;
     if (patch.gameMode === "single" || patch.gameMode === "career") gameMode = patch.gameMode;
     if (patch.act) {
       if (gameMode === "career") newCfg = patchConfig(newCfg, patch.act, patch.d);
@@ -8165,6 +8240,7 @@
     },
     saves: () => savesModel(),
     openFactory: () => openFactoryModal(),
+    rulesModel: () => rulesModel(),
     closeToGame: () => lobbyClose(),
     teams: () => TEAMS,
     circuits: () => getActiveCalendarCircuits(),

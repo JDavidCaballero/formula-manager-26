@@ -13,11 +13,11 @@
   <link rel="icon" type="image/svg+xml" href="icon.svg" />
   <meta name="theme-color" content="#0b0e15" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
-  <link rel="stylesheet" href="style.css?v=20" />
-  <link rel="stylesheet" href="menus.css?v=20" />
-  <link rel="stylesheet" href="race.css?v=20" />
-  <link rel="stylesheet" href="mobile.css?v=20" />
-  <script src="mobile.js?v=20"></script>
+  <link rel="stylesheet" href="style.css?v=21" />
+  <link rel="stylesheet" href="menus.css?v=21" />
+  <link rel="stylesheet" href="race.css?v=21" />
+  <link rel="stylesheet" href="mobile.css?v=21" />
+  <script src="mobile.js?v=21"></script>
 </head>
 <body>
   <!-- TOP BROADCAST BAR -->
@@ -81,6 +81,7 @@
       <canvas id="track-canvas" class="hidden"></canvas>
       <div id="track-3d-wrap" class="track-3d-wrap"></div>
       <button class="btn-ghost mob-only mob-cam" id="mob-cam" aria-label="Vista y cámara" aria-expanded="false">🎥</button>
+      <button type="button" class="btn-ghost mob-only mob-rules" id="mob-rules" aria-label="Reglas de la carrera">📖</button>
       <!-- View & Camera Switcher Bar -->
       <div class="view-bar">
         <button class="v-btn active" id="btn-view-3d">🧊<span class="mob-hide">&nbsp;Vista&nbsp;</span>3D</button>
@@ -149,7 +150,7 @@
     <section class="panel pitwall-panel">
       <div class="panel-header">
         <span id="player-team-name">MURO DE BOXES</span>
-        <span class="muted">2 PILOTOS</span>
+        <button type="button" class="gap-toggle" id="btn-race-rules" title="Reglas, extras y dificultad de esta carrera">📖 Reglas</button>
       </div>
       <div class="driver-cards" id="driver-cards"></div>
       <div class="radio-box">
@@ -199,8 +200,9 @@
             <div class="wiz-card-surface wiz-planner-col">
               <div class="wiz-card-head">
                 <label class="sec-title">Planificador de Paradas</label>
-                <span class="wiz-sec-hint">Bosquejo inicial — tú decides en vivo</span>
+                <span class="wiz-sec-hint" id="gp-plan-hint"></span>
               </div>
+              <div class="gp-diff" id="gp-diff"></div>
               <div class="planner-list" id="strategy-planner"></div>
             </div>
 
@@ -405,6 +407,7 @@
         <button class="btn-primary" id="btn-pause-resume">▶ Reanudar carrera</button>
         <button class="btn-ghost" id="btn-pause-strategy">📊 Paradas y radar</button>
         <div class="pause-tools" id="pause-tools">
+          <button type="button" class="btn-ghost" id="btn-pause-rules">📖 Reglas</button>
           <button class="btn-ghost hidden" id="btn-standings" title="Tabla del Campeonato">🏆 Tabla</button>
           <button class="btn-ghost" id="btn-export-log" title="Ver y descargar registros de sesión">📋 Registros</button>
           <button class="btn-ghost hidden" id="btn-install-pwa" title="Instalar FM26 como App de escritorio en Windows o Mac">📲 Instalar</button>
@@ -536,22 +539,35 @@
     </div>
   </div>
 
+  <!-- RULES: summary of what is played; also the confirmation before a 2P race (view in menus.js) -->
+  <div class="modal-backdrop hidden" id="rules-modal">
+    <div class="modal modal-rules" role="dialog" aria-modal="true" aria-labelledby="rules-title">
+      <div class="modal-header"><h2 id="rules-title">Reglas de esta carrera</h2></div>
+      <div class="rules-body" id="rules-body"></div>
+      <div class="modal-footer">
+        <button type="button" class="btn-ghost" id="btn-rules-back">Volver</button>
+        <button type="button" class="btn-primary" id="btn-rules-ok">Cerrar</button>
+      </div>
+    </div>
+  </div>
+
   <div class="lb-toast" id="lb-toast" role="status" aria-live="polite"></div>
 
-  <script src="logger.js?v=20"></script>
+  <script src="logger.js?v=21"></script>
   <script src="vendor/three.min.js"></script>
   <script src="vendor/peerjs.min.js"></script>
-  <script src="data.js?v=20"></script>
-  <script src="audio.js?v=20"></script>
-  <script src="planner.js?v=20"></script>
-  <script src="view3d.js?v=20"></script>
-  <script src="net2p.js?v=20"></script>
-  <script src="rules.js?v=20"></script>
-  <script src="race.js?v=20"></script>
-  <script src="caos.js?v=20"></script>
-  <script src="lobby-core.js?v=20"></script>
-  <script src="menus.js?v=20"></script>
-  <script src="lobby-ui.js?v=20"></script>
-  <script src="engine.js?v=20"></script>
+  <script src="data.js?v=21"></script>
+  <script src="audio.js?v=21"></script>
+  <script src="planner.js?v=21"></script>
+  <script src="view3d.js?v=21"></script>
+  <script src="net2p.js?v=21"></script>
+  <script src="rules.js?v=21"></script>
+  <script src="race.js?v=21"></script>
+  <script src="caos.js?v=21"></script>
+  <script src="lobby-core.js?v=21"></script>
+  <script src="tips.js?v=21"></script>
+  <script src="menus.js?v=21"></script>
+  <script src="lobby-ui.js?v=21"></script>
+  <script src="engine.js?v=21"></script>
 </body>
 </html>

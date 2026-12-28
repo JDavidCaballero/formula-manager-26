@@ -16,7 +16,7 @@
   const MAX_LAP_LOOSE = 200;
   const BANNED_KEYS = new Set(["__proto__", "constructor", "prototype"]);
   const GAME_MODES = ["single", "career"];
-  const PV = 5; // protocol version: snapshots and guest messages with another pv are ignored
+  const PV = 6; // protocol version: snapshots and guest messages with another pv are ignored
   const REJECT_REASONS = ["team_taken", "bad_team"];
   const PHASES = ["LIGHTS", "QUALY", "RACING", "RED_FLAG", "FINISHED", "ABANDONED"];
   const PIT_STATES = ["TRACK", "PIT_IN", "PIT_BOX", "PIT_OUT", "PIT", "BOX"];
@@ -971,7 +971,8 @@
     function startPlans() {
       const fc = S.forecast;
       const race = typeof window !== "undefined" ? window.FMRace : null;
-      if (!race || !fc || fc.startsWet || typeof TIRES === "undefined") return defaultPlans(fc);
+      const easy = !!(S.cfg && S.cfg.extras && S.cfg.extras.easy);
+      if (!easy || !race || !fc || fc.startsWet || typeof TIRES === "undefined") return defaultPlans(fc);
       const cir = typeof CIRCUITS === "undefined" ? null : CIRCUITS.find((c) => c.id === S.circuitId);
       const laps = totalLaps() || (cir && cir.totalLaps);
       if (!laps) return defaultPlans(fc);
@@ -1049,6 +1050,13 @@
       if (GAME_MODES.includes(p.gameMode)) S.gameMode = p.gameMode;
       if (isObj(p.cfg)) S.cfg = cfgOf(p.cfg);
       if (p.circuitId === null || (p.circuitId !== undefined && circuitExists(p.circuitId))) S.circuitId = p.circuitId;
+      commit("format");
+      return true;
+    }
+
+    function setEasy(on) {
+      if (!S.teamsLocked || S.stage !== "teams" || !S.cfg || !S.cfg.extras) return false;
+      S.cfg = cfgOf({ ...S.cfg, extras: { ...S.cfg.extras, easy: !!on } });
       commit("format");
       return true;
     }
@@ -1415,6 +1423,7 @@
       tick,
       setMpMode,
       setFormat,
+      setEasy,
       setCircuit,
       confirmCircuit,
       back,
