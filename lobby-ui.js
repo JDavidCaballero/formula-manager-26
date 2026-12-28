@@ -683,6 +683,28 @@
     }
     setText($("lb-radar-note"), coop ? "Mismo pronóstico para los dos" : "Mismo clima real; cada uno lo lee con su propio radar");
   }
+  // One-click plan from the race forecast (same rules as the host's game screen)
+  const PRESET_LABEL = { safe: "Seguro", balanced: "Equilibrado", push: "Agresivo" };
+  function presetPlanFor(kind) {
+    const S = lastS;
+    if (!S || !window.FMRace || !S.forecast) return null;
+    const fc = S.forecast;
+    const c = circuitOf(S.circuitId);
+    return FMRace.presetPlan(kind, {
+      tires: TIRES,
+      L: lapsOf(S),
+      wear: (c && c.wearFactor) || 1,
+      startsWet: !!fc.startsWet,
+      heavy: !!fc.startsWet && Array.isArray(fc.forecast) && fc.forecast[1] >= 0.58,
+      forecast: Array.isArray(fc.forecast) ? fc.forecast : [],
+    });
+  }
+  function samePlanLobby(a, b) {
+    if (!a || !b) return false;
+    const norm = (p) => JSON.stringify({ s: p.startTire, t: (p.stops || []).map((x) => [x.lap, x.tire]) });
+    return norm(a) === norm(b);
+  }
+
   function planCardHtml(i, team, plan, L, wet, dis) {
     const d = (team.drivers || [])[i];
     const p = plan || { startTire: wet ? "I" : "S", stops: [] };
@@ -690,6 +712,10 @@
     const opts = wet ? ["I", "W"] : ["S", "M", "H"];
     const stops = (p.stops || []).slice().sort((a, b) => a.lap - b.lap);
     const dd = dis ? "disabled" : "";
+    const presetHtml = Object.keys(PRESET_LABEL).map((k) => {
+      const pp = presetPlanFor(k);
+      return `<button type="button" class="${samePlanLobby(p, pp) ? "is-on" : ""}" data-pact="preset" data-kind="${k}" data-idx="${i}" data-fk="pre${i}${k}" aria-pressed="${samePlanLobby(p, pp)}" ${dd}>${PRESET_LABEL[k]}</button>`;
+    }).join("");
     const stopsHtml = stops.length
       ? stops
           .map((st, s) => {
@@ -714,6 +740,7 @@
           ${stops.length < 3 ? `<button type="button" class="plan-add-btn" data-pact="add" data-idx="${i}" data-fk="add${i}" ${dd}>+ Parada</button>` : ""}
         </div>
       </div>
+      <div class="plan-presets" role="group" aria-label="Planes de un clic">${presetHtml}</div>
       ${stintBarHtml(p, L)}
       <div class="plan-stops">${stopsHtml}</div>
     </div>`;
@@ -806,6 +833,12 @@
     const p = plans[idx];
     if (!p) return;
     switch (d.pact) {
+      case "preset": {
+        const np = presetPlanFor(d.kind);
+        if (!np) return;
+        plans[idx] = np;
+        break;
+      }
       case "start":
         if ((wet ? ["I", "W"] : ["S", "M", "H"]).includes(d.tire)) p.startTire = d.tire;
         break;

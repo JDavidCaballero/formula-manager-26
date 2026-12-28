@@ -13,8 +13,9 @@
   <link rel="icon" type="image/svg+xml" href="icon.svg" />
   <meta name="theme-color" content="#0b0e15" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
-  <link rel="stylesheet" href="style.css?v=10" />
-  <link rel="stylesheet" href="menus.css?v=10" />
+  <link rel="stylesheet" href="style.css?v=12" />
+  <link rel="stylesheet" href="menus.css?v=12" />
+  <link rel="stylesheet" href="race.css?v=12" />
 </head>
 <body>
   <!-- TOP BROADCAST BAR -->
@@ -55,13 +56,9 @@
         <button data-speed="8">8x</button>
       </div>
       <button class="btn-ghost btn-mp-pill" id="btn-mp-top" title="Sala Multijugador Online 2 Jugadores (Mac ↔ Windows P2P)">🌐 2J <span id="hud-mp-status">OFF</span></button>
-      <button class="btn-ghost btn-factory-hud hidden" id="btn-factory-top" title="Presupuesto y fábrica de tu escudería">🏭 Fábrica <span id="hud-budget-pill"></span></button>
-      <button class="btn-ghost" id="btn-live-strategy" title="Re-planificar paradas y ver radar en vivo (pausa táctica)">📊 Estrategia</button>
-      <button class="btn-ghost hidden" id="btn-standings" title="Tabla del Campeonato">🏆 Tabla</button>
-      <button class="btn-ghost" id="btn-export-log" title="Ver y descargar registros de sesión">📋 Log</button>
-      <button class="btn-ghost hidden" id="btn-install-pwa" title="Instalar FM26 como App de escritorio en Windows o Mac">📲 Instalar App</button>
-      <button class="btn-ghost" id="btn-audio-toggle" title="Activar / Silenciar sonido WebAudio" aria-label="Sonido">🔊</button>
-      <button class="btn-ghost" id="btn-setup" title="Carrera en pausa (Esc)" aria-label="Carrera en pausa">≡ Menú</button>
+      <button class="btn-ghost btn-factory-hud hidden" id="btn-factory-top" title="Presupuesto y fábrica de tu escudería" aria-label="Fábrica">🏭 <span class="btn-txt">Fábrica</span> <span id="hud-budget-pill"></span></button>
+      <button class="btn-ghost" id="btn-live-strategy" title="Re-planificar paradas y ver radar en vivo (pausa táctica)" aria-label="Estrategia">📊 <span class="btn-txt">Estrategia</span></button>
+      <button class="btn-ghost btn-setup" id="btn-setup" title="Carrera en pausa (Esc)" aria-label="Menú de pausa">≡ Menú</button>
     </div>
   </header>
 
@@ -70,8 +67,8 @@
     <!-- LEFT: LIVE TIMING TOWER -->
     <section class="panel timing-panel">
       <div class="panel-header">
-        <span>CLASIFICACIÓN EN VIVO</span>
-        <button class="gap-toggle" id="btn-gap-mode" title="Alternar entre diferencia vs Líder o vs Piloto de adelante">vs LÍDER ⇄</button>
+        <span>EN VIVO</span>
+        <button class="gap-toggle" id="btn-gap-mode" title="Diferencia con el piloto de adelante, o con el líder">Intervalo</button>
       </div>
       <div class="timing-list" id="timing-list"></div>
     </section>
@@ -102,9 +99,23 @@
         </div>
         <div class="lights-text" id="lights-text">EN SUS MARCAS...</div>
       </div>
+      <button type="button" class="race-skip-tail hidden" id="btn-skip-tail">Ver resultado</button>
+      <div class="race-hint hidden" id="race-hint" aria-live="polite"></div>
+      <!-- RADIO DECISION: the race waits for the answer (1 / 2); the race runs at 1x while open -->
+      <div id="race-decision" class="rd hidden" role="alertdialog" aria-live="assertive" aria-labelledby="rd-title" aria-describedby="rd-text">
+        <div class="rd-head"><span class="rd-kick">📻 RADIO</span><strong id="rd-title"></strong></div>
+        <p class="rd-text" id="rd-text"></p>
+        <div class="rd-bar" aria-hidden="true"><i id="rd-bar-fill"></i></div>
+        <div class="rd-actions">
+          <button type="button" class="rd-btn rd-a" id="rd-a"><kbd>1</kbd><span class="rd-label"></span></button>
+          <button type="button" class="rd-btn rd-b" id="rd-b"><kbd>2</kbd><span class="rd-label"></span></button>
+        </div>
+        <p class="rd-note hidden" id="rd-note"></p>
+      </div>
       <div class="track-legend">
         <span><i class="leg-dot" style="background:#00e5a0"></i> Zona DRS</span>
         <span><i class="leg-dot" style="background:#ff9f1c"></i> Pit Lane</span>
+        <span id="hud-oil" class="hud-oil hidden">🛢️ Aceite en pista <b id="hud-oil-n">0</b></span>
         <span id="hud-fl" class="fl-pill hidden">⚡ VR: —</span>
       </div>
     </section>
@@ -350,17 +361,23 @@
 
   <!-- PAUSE MENU MODAL (Prevents accidental race reset) -->
   <div class="modal-backdrop hidden" id="pause-modal">
-    <div class="modal" style="width:400px">
+    <div class="modal pause-modal" style="width:min(440px,94vw)">
       <div class="modal-header">
         <div>
           <h2 id="pause-title">Carrera en pausa</h2>
         </div>
       </div>
-      <div class="setup-section" style="padding:16px 20px;display:flex;flex-direction:column;gap:10px">
-        <button class="btn-primary" id="btn-pause-resume" style="width:100%">▶ Reanudar carrera</button>
-        <button class="btn-ghost" id="btn-pause-strategy" style="width:100%;padding:10px">📊 Paradas y radar</button>
-        <button class="btn-ghost" id="btn-pause-log" style="width:100%;padding:10px">📋 Descargar registro</button>
-        <button class="btn-danger" id="btn-pause-quit" style="width:100%">🚪 Salir al menú</button>
+      <div class="setup-section pause-body">
+        <button class="btn-primary" id="btn-pause-resume">▶ Reanudar carrera</button>
+        <button class="btn-ghost" id="btn-pause-strategy">📊 Paradas y radar</button>
+        <div class="pause-tools" id="pause-tools">
+          <button class="btn-ghost hidden" id="btn-standings" title="Tabla del Campeonato">🏆 Tabla</button>
+          <button class="btn-ghost" id="btn-export-log" title="Ver y descargar registros de sesión">📋 Registros</button>
+          <button class="btn-ghost hidden" id="btn-install-pwa" title="Instalar FM26 como App de escritorio en Windows o Mac">📲 Instalar</button>
+          <button class="btn-ghost" id="btn-audio-toggle" title="Activar / silenciar sonido" aria-label="Sonido">🔊 Sonido</button>
+        </div>
+        <ul class="pause-keys" id="pause-keys"></ul>
+        <button class="btn-danger" id="btn-pause-quit">🚪 Salir al menú</button>
       </div>
     </div>
   </div>
@@ -375,7 +392,7 @@
         </div>
       </div>
       <div class="setup-section">
-        <p class="hint" style="margin-bottom:10px">Elige las gomas para el relanzamiento. No pierdes tiempo.</p>
+        <p class="hint" id="redflag-hint" style="margin-bottom:10px">Elige las gomas para el relanzamiento. No pierdes tiempo.</p>
         <div class="start-tires" id="redflag-tires"></div>
       </div>
       <div class="modal-footer">
@@ -482,18 +499,19 @@
 
   <div class="lb-toast" id="lb-toast" role="status" aria-live="polite"></div>
 
-  <script src="logger.js?v=10"></script>
+  <script src="logger.js?v=12"></script>
   <script src="vendor/three.min.js"></script>
   <script src="vendor/peerjs.min.js"></script>
-  <script src="data.js?v=10"></script>
-  <script src="audio.js?v=10"></script>
-  <script src="planner.js?v=10"></script>
-  <script src="view3d.js?v=10"></script>
-  <script src="net2p.js?v=10"></script>
-  <script src="rules.js?v=10"></script>
-  <script src="lobby-core.js?v=10"></script>
-  <script src="menus.js?v=10"></script>
-  <script src="lobby-ui.js?v=10"></script>
-  <script src="engine.js?v=10"></script>
+  <script src="data.js?v=12"></script>
+  <script src="audio.js?v=12"></script>
+  <script src="planner.js?v=12"></script>
+  <script src="view3d.js?v=12"></script>
+  <script src="net2p.js?v=12"></script>
+  <script src="rules.js?v=12"></script>
+  <script src="race.js?v=12"></script>
+  <script src="lobby-core.js?v=12"></script>
+  <script src="menus.js?v=12"></script>
+  <script src="lobby-ui.js?v=12"></script>
+  <script src="engine.js?v=12"></script>
 </body>
 </html>

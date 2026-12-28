@@ -16,7 +16,7 @@
   const MAX_LAP_LOOSE = 200;
   const BANNED_KEYS = new Set(["__proto__", "constructor", "prototype"]);
   const GAME_MODES = ["single", "career"];
-  const PV = 2; // protocol version: snapshots and guest messages with another pv are ignored
+  const PV = 3; // protocol version: snapshots and guest messages with another pv are ignored
   const REJECT_REASONS = ["team_taken", "bad_team"];
   const PHASES = ["LIGHTS", "QUALY", "RACING", "RED_FLAG", "FINISHED", "ABANDONED"];
   const PIT_STATES = ["TRACK", "PIT_IN", "PIT_BOX", "PIT_OUT", "PIT", "BOX"];
@@ -36,6 +36,14 @@
   function rulesCall(name, arg, fallback) {
     const R = rules();
     return R && typeof R[name] === "function" ? R[name](arg) : fallback;
+  }
+
+  // race.js (FMRace): same lookup as rules(), null when it is not loaded.
+  const race = () => (typeof window !== "undefined" && window.FMRace) || (typeof FMRace !== "undefined" ? FMRace : null) || (typeof require === "function" ? require("./race.js") : null);
+
+  function sanitizeDecisionField(d) {
+    const R = race();
+    return R && typeof R.sanitizeDecision === "function" ? R.sanitizeDecision(d) : null;
   }
 
   function defaultCfg() {
@@ -502,6 +510,15 @@
       num(t[18], 0, 600, 0),
       num(t[19], 0, 10, 0),
       num(t[20], 0, 100, 35), // tireHeat
+      // Extra fields only when the sender includes them (keeps 21-item tuples unchanged).
+      ...(t.length > 21
+        ? [
+            num(t[21], 0, 5, 0), // defendLeft
+            num(t[22], 0, 10, 0), // defendCd
+            int(t[23], 0, 3, 0), // 0 none, 1 easing, 2 limp, 3 slipping
+            num(t[24], 0, 3600, 0), // fiaTimePenalty
+          ]
+        : []),
     ];
   }
 
@@ -516,6 +533,15 @@
     put(m, "trackRubber", num(m.trackRubber, 0, 100, undefined));
     put(m, "scTimer", num(m.scTimer, 0, 3600, undefined));
     put(m, "guestT34Ammo", int(m.guestT34Ammo, 0, 99, undefined));
+    if (m.gdec !== undefined) m.gdec = sanitizeDecisionField(m.gdec);
+    put(m, "gOil", int(m.gOil, 0, 1, undefined));
+    put(m, "oilN", int(m.oilN, 0, 14, undefined));
+    put(m, "tail", boolOr(m.tail));
+    put(m, "hadRain", boolOr(m.hadRain));
+    if (m.used !== undefined) m.used = (Array.isArray(m.used) ? m.used : [])
+      .filter((u) => Array.isArray(u) && isId(u[0]) && Array.isArray(u[1]))
+      .slice(0, 4)
+      .map((u) => [u[0], u[1].filter((t) => ["S", "M", "H", "I", "W"].includes(t)).slice(0, 5)]);
     for (const k of ["paused", "safetyCar", "vsc", "redFlag"]) put(m, k, boolOr(m[k]));
     put(m, "fastestLap", sanitizeFastestLap(m.fastestLap));
     if (Array.isArray(m.cars)) m.cars = m.cars.map((t) => sanitizeSnapCar(t)).filter(Boolean).slice(0, MAX_CARS);
@@ -538,6 +564,7 @@
     out.driverIdx = int(c.driverIdx, 0, 1, 0);
     out.num = int(c.num, 0, 999, 0);
     out.gridPos = int(c.gridPos, 1, MAX_CARS, 1);
+    if (c.wearMult !== undefined) out.wearMult = num(c.wearMult, 0.3, 2, 1);
     out.progress = num(c.progress, -5, 500, 0);
     out.lateral = num(c.lateral, -200, 200, 0);
     out.targetLateral = num(c.targetLateral, -200, 200, 0);
@@ -908,11 +935,22 @@
       io.log("LOBBY_STAGE", { stage, mpMode: S.mpMode, gameMode: S.gameMode, circuitId: S.circuitId });
     }
 
+    function startPlans() {
+      const fc = S.forecast;
+      const race = typeof window !== "undefined" ? window.FMRace : null;
+      if (!race || !fc || fc.startsWet || typeof TIRES === "undefined") return defaultPlans(fc);
+      const cir = typeof CIRCUITS === "undefined" ? null : CIRCUITS.find((c) => c.id === S.circuitId);
+      const laps = totalLaps() || (cir && cir.totalLaps);
+      if (!laps) return defaultPlans(fc);
+      const plan = race.presetPlan("balanced", { tires: TIRES, L: laps, wear: (cir && cir.wearFactor) || 1, forecast: fc.forecast || [] });
+      return [0, 1].map(() => clone(plan));
+    }
+
     function enterStrategy() {
       enterStage("strategy");
       applyForecasts();
-      S.host.plans = defaultPlans(S.forecast);
-      S.guest.plans = defaultPlans(S.forecast);
+      S.host.plans = startPlans();
+      S.guest.plans = startPlans();
       S.guest.planKey = S.key;
       hostEditAt = -Infinity;
       guestEditAt = -Infinity;

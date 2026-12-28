@@ -22,8 +22,10 @@ Formas de abrir / compartir:
 | `view3d.js` | `FMView3D`: Vista 3D WebGL principal (Three.js r160 local), 24 circuitos extruidos, monoplazas con geometrías fusionadas (`mergeBufferGeos`), **librea bicolor 3D para My Team (`secondaryColor`)**, 26 cajones de salida, explosiones/humo 3D (`triggerExplosion`) y cámaras `orbit`, `p1`, `p2`, `leader`, `focusDriver`. |
 | `net2p.js` | `FMNet2P`: Red **WebRTC P2P** navegador a navegador (Mac ↔ Windows vía `vendor/peerjs.min.js` + STUN Google) con códigos `FM-XXXXX-XXXXX`, modos **Escuderías Rivales** y **Muro Cooperativo**. Los mensajes van cifrados con AES-GCM, con claves derivadas del código de sala; máximo dos jugadores. |
 | `rules.js` | `FMRules`: reglas puras del Modo Carrera (precios, compras, premios, patrocinio, inspección FIA, fin de temporada, despido, reparto 2J, saneado y conversión de partidas viejas). Todo gasto pasa por aquí. |
+| `race.js` | `FMRace`: constantes y reglas puras de la carrera (decisiones de radio, planes de un clic, goma recomendada, saneado y atajos). |
+| `race.css` | Aspecto del muro en carrera: barra, torre, tarjetas, decisión de radio y pausa. |
 | `menus.js`, `menus.css` | `FMMenus`: vistas de inicio, carrera rápida, nueva carrera, gestión, informe y consejo. Solo dibuja; los clics salen por `data-m`. |
-| `lobby-core.js`, `lobby-ui.js` | Estado y pantallas de la sala 2J (protocolo PV=2). El anfitrión valida cada acción del invitado. |
+| `lobby-core.js`, `lobby-ui.js` | Estado y pantallas de la sala 2J (protocolo PV=3). El anfitrión valida cada acción del invitado. |
 | `engine.js` | Motor principal a 60 FPS: Carrera rápida y Modo Carrera, **Modo My Team** (Escudería #12 local + Escudería #13 invitada = hasta 26 monoplazas), sincronización P2P a 15 Hz con extrapolación suave a 60 FPS en el invitado, instalación PWA (`beforeinstallprompt`) y exportador de logs JSON. |
 | `manifest.json`, `sw.js`, `icon.svg` | Instalación como **Desktop PWA** standalone en Windows y Mac con caché offline (excluyendo tráfico WebRTC/PeerJS). |
 | `Jugar_FM26_Windows.bat`, `Jugar_FM26_Mac.command` | Lanzadores nativos en 1 clic para Windows (Python o servidor HTTP PowerShell integrado + Edge/Chrome `--app`) y macOS. |
@@ -38,6 +40,10 @@ Formas de abrir / compartir:
 - **Empujar:** calienta la goma (`tireHeat`). Pasado el umbral se pierde agarre y sube el desgaste. La IA usa las mismas reglas.
 - **2J rivales:** cuentas separadas y visibles para ambos. No se puede repetir escudería.
 - **2J cooperativo:** un equipo, un auto por jugador (anfitrión el 1, invitado el 2). Presupuesto, premios, patrocinio y gastos van 50/50; cada uno mejora solo su auto (a 0.55 del precio). Fiabilidad, boxes y radar sirven a los dos y los paga quien compra.
+- **Radio:** el anfitrión abre como máximo una decisión por jugador (`state.dec`); dura 12 s reales y la carrera baja a 1x. Sin respuesta: sigue fuera de boxes, o afloja en un incidente. La IA vive los mismos incidentes.
+- **Defender:** una vuelta de bloqueo y dos de espera; cuesta ritmo y goma. **Aceite** (extra): uno por equipo y carrera.
+- **Final:** tras el podio la carrera sigue hasta que crucen los autos humanos.
+- **Distancias:** la física usa las posiciones del inicio del paso (`_p0`), para que correr a 1x y a 8x dé lo mismo.
 - **Despido:** solo en 1 jugador, tras 2 objetivos fallidos.
 
 ## Comandos de Verificación y QA
@@ -50,6 +56,7 @@ node --check ~/proyectos/formula-manager/view3d.js && \
 node --check ~/proyectos/formula-manager/net2p.js && \
 node --check ~/proyectos/formula-manager/engine.js && \
 node --check ~/proyectos/formula-manager/rules.js && \
+node --check ~/proyectos/formula-manager/race.js && \
 node --check ~/proyectos/formula-manager/menus.js && \
 node --check ~/proyectos/formula-manager/sw.js
 ```

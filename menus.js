@@ -658,6 +658,7 @@
   function help(el) {
     const D = typeof DRIVER_TRAITS !== "undefined" ? DRIVER_TRAITS : {};
     const card = (icon, title, body) => `<section class="mx-card"><header class="mx-card-h"><span class="mx-ico" aria-hidden="true">${icon}</span><h3 class="mx-h3">${esc(title)}</h3></header><p>${esc(body)}</p></section>`;
+    const keysHtml = (window.FMRace ? FMRace.KEYS : []).map((k) => `<li><b>${esc(k.keys)}</b> ${esc(k.text)}</li>`).join("");
     const traits = Object.values(D)
       .map((t) => `<li><span aria-hidden="true">${esc(t.icon)}</span> <b>${esc(t.label)}</b>: ${esc(t.desc)}</li>`)
       .join("");
@@ -665,13 +666,15 @@
       el,
       `<div class="mx-scroll mx-help"><div class="mx-cards">${[
         card("🌡️", "Ritmo y temperatura", "Empujar calienta la goma; desde 70° rinde cada vez menos y gasta más. Úsalo para atacar, defender o cerrar la carrera. Normal y Ahorrar enfrían."),
-        card("🛞", "Paradas", "Usa 2 compuestos distintos en seco o te penalizan +15 s."),
+        card("🛞", "Paradas", "Usa 2 compuestos distintos en seco o te penalizan +15 s. Los planes de un clic (Seguro, Equilibrado, Agresivo) arman la estrategia en segundos."),
+        card("📻", "Radio", "La radio te pide decidir con 1 y 2. Si no contestas, la carrera sigue igual o se elige lo prudente."),
+        card("🛡️", "Defender", "Cierra la puerta una vuelta. Cuesta 0,5 s por vuelta y goma; luego hay 2 vueltas de espera."),
         card("🌧️", "Lluvia", "Cuando llueve, elige intermedios o lluvia según la pista. Revisa el pronóstico antes de la carrera."),
         card("⚡", "ERS", "Atacar gasta batería y da velocidad; Cosechar la recarga a cambio de ritmo. Guarda carga para adelantar o defender."),
         card("💰", "Dinero y fábrica", "Cada GP das premio y patrocinio. Gasta en chasis, fiabilidad, boxes, radar y personal. Solo 1 proyecto de fábrica por GP."),
         card("🕶️", "Bajo la mesa", "Piezas grises, sobornos y ofertas dan ventaja pero suben la sospecha FIA. A 100 hay investigación: $5M de multa y −15 puntos."),
         card("👥", "2 jugadores", "Cada jugador tiene su presupuesto y sus compras. En la pestaña Rival/Compañero ves lo que hace el otro."),
-      ].join("")}</div><section class="mx-card"><h3 class="mx-h3">Rasgos de piloto</h3><ul class="mx-feed">${traits}</ul></section></div>`
+      ].join("")}</div><section class="mx-card"><header class="mx-card-h"><span class="mx-ico" aria-hidden="true">⌨️</span><h3 class="mx-h3">Atajos</h3></header><ul class="mx-feed">${keysHtml}</ul></section><section class="mx-card"><h3 class="mx-h3">Rasgos de piloto</h3><ul class="mx-feed">${traits}</ul></section></div>`
     );
   }
 

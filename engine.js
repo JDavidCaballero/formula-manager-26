@@ -103,6 +103,7 @@
   // ===== UNIFIED WEATHER THRESHOLDS, TEAM SNAPSHOT & CHAMPIONSHIP/BINOTTO/MYTEAM PERSISTENCE =====
   const WET_LIGHT = 0.25;
   const WET_HEAVY = 0.58;
+  const RK = FMRace.K; // race tuning (race.js)
   // Old saves: converted once into a career slot, never written nor deleted
   const CHAMP_STORAGE_KEY = "fm26_championship_v1";
   const BINOTTO_STORAGE_KEY = "fm26_binotto_v1";
@@ -465,13 +466,13 @@
   // Global WebAudio toggle & first-gesture unlock
   if (btnAudioToggle) {
     if (window.FMAudio) {
-      btnAudioToggle.textContent = FMAudio.isMuted() ? "🔇" : "🔊";
+      btnAudioToggle.textContent = FMAudio.isMuted() ? "🔇 Sonido" : "🔊 Sonido";
     }
     btnAudioToggle.onclick = () => {
       if (!window.FMAudio) return;
       FMAudio.init();
       const muted = FMAudio.toggleMute();
-      btnAudioToggle.textContent = muted ? "🔇" : "🔊";
+      btnAudioToggle.textContent = muted ? "🔇 Sonido" : "🔊 Sonido";
     };
   }
   const initAudioOnce = () => {
@@ -1057,13 +1058,27 @@
     return plan;
   }
 
+  // One-click pit plan (Seguro / Equilibrado / Agresivo) from the race forecast
+  function presetFor(circuit, wp, kind) {
+    return FMRace.presetPlan(kind, {
+      tires: TIRES,
+      L: circuit.totalLaps,
+      wear: circuit.wearFactor,
+      startsWet: !!wp.startsWet,
+      heavy: !!wp.startsWet && wp.forecast[1] >= 0.58,
+      forecast: wp.forecast || [],
+    });
+  }
+  const PRESET_LABEL = { safe: "Seguro", balanced: "Equilibrado", push: "Agresivo" };
+  function samePlan(a, b) {
+    const norm = (p) => JSON.stringify({ s: p.startTire, t: p.stops.map((x) => [x.lap, x.tire]) });
+    return norm(a) === norm(b);
+  }
+
   function refreshForecastAndPlans(circuit, keepPlans = false) {
     pendingForecast = radarFor(circuit, radarTeam(getLocalTeam().id), true);
     if (!keepPlans) {
-      driverPlans = [
-        FMPlanner.buildDefaultPlan(circuit, pendingForecast, 0),
-        FMPlanner.buildDefaultPlan(circuit, pendingForecast, 1),
-      ];
+      driverPlans = [presetFor(circuit, pendingForecast, "balanced"), presetFor(circuit, pendingForecast, "balanced")];
     }
     if (screen === "gp") renderGpScreen();
   }
@@ -1274,12 +1289,19 @@
             ${plan.stops.length < 3 ? `<button type="button" class="plan-add-btn" id="st-add-${idx}">+ Parada</button>` : ""}
           </div>
         </div>
+        <div class="plan-presets" role="group" aria-label="Planes de un clic">
+          ${Object.keys(PRESET_LABEL).map((k) => `<button type="button" data-pk="${k}" class="${samePlan(plan, presetFor(circuit, pendingForecast, k)) ? "is-on" : ""}">${PRESET_LABEL[k]}</button>`).join("")}
+        </div>
         <div class="stint-bar">
           ${stints.map((s) => `<div class="stint-seg" style="flex:${s.len};background:${TIRES[s.tire].color}">${s.tire} (V${s.from}-${s.to})</div>`).join("")}
         </div>
         <div class="plan-stops" id="st-stops-${idx}"></div>
       `;
       planWrap.appendChild(card);
+
+      card.querySelectorAll(".plan-presets button").forEach((b) => {
+        b.onclick = () => { driverPlans[idx] = presetFor(circuit, pendingForecast, b.dataset.pk); renderGpScreen(); };
+      });
 
       const stPick = card.querySelector(`#st-start-${idx}`);
       startOpts.forEach((c) => {
@@ -1507,6 +1529,12 @@
 
   // Pause Menu (prevents accidental race/championship reset)
   let pausePrevPaused = false;
+  let standingsFromPause = false;
+  function closeStandings() {
+    standingsModal.classList.add("hidden");
+    if (standingsFromPause) pauseModal.classList.remove("hidden");
+    standingsFromPause = false;
+  }
   function openPauseMenu() {
     if (!state || state.phase === "FINISHED") {
       openSetup(false);
@@ -1514,7 +1542,9 @@
     }
     pausePrevPaused = state.paused;
     state.paused = true;
-    document.getElementById("pause-title").textContent = `${currentCircuit.flag} ${currentCircuit.gpName} — Vuelta ${Math.min(currentCircuit.totalLaps, Math.max(1, Math.floor(getLeaderProgress()) + 1))}/${currentCircuit.totalLaps}`;
+    document.getElementById("pause-title").textContent = mpSession.role === "guest"
+      ? "Menú (la carrera sigue)"
+      : `${currentCircuit.flag} ${currentCircuit.gpName} — Vuelta ${Math.min(currentCircuit.totalLaps, Math.max(1, Math.floor(getLeaderProgress()) + 1))}/${currentCircuit.totalLaps}`;
     pauseModal.classList.remove("hidden");
   }
   function closePauseMenu() {
@@ -1529,7 +1559,6 @@
     liveStrategyModal.classList.remove("hidden");
     renderLiveStrategyModal();
   };
-  document.getElementById("btn-pause-log").onclick = () => exportRaceLog();
   document.getElementById("btn-pause-quit").onclick = () => {
     pauseModal.classList.add("hidden");
     if (mpSession.role === "guest") {
@@ -1556,16 +1585,16 @@
     }
     if (e.key === "Escape" && setupModal.classList.contains("hidden") && resultsModal.classList.contains("hidden") && redflagModal.classList.contains("hidden") && (!qualyModal || qualyModal.classList.contains("hidden")) && (!fiaVoteModal || fiaVoteModal.classList.contains("hidden"))) {
       if (factoryModal && !factoryModal.classList.contains("hidden")) closeFactoryModal();
+      else if (!standingsModal.classList.contains("hidden")) closeStandings();
       else if (!pauseModal.classList.contains("hidden")) closePauseMenu();
       else if (!liveStrategyModal.classList.contains("hidden")) document.getElementById("btn-live-strat-close").click();
-      else if (!standingsModal.classList.contains("hidden")) standingsModal.classList.add("hidden");
       else openPauseMenu();
     }
   });
 
   document.getElementById("btn-standings").onclick = () => showStandingsModal();
   document.getElementById("btn-view-champ-end").onclick = () => showStandingsModal();
-  document.getElementById("btn-close-standings").onclick = () => standingsModal.classList.add("hidden");
+  document.getElementById("btn-close-standings").onclick = closeStandings;
 
   // ===== LIVE IN-RACE STRATEGY RE-PLANNER =====
   let liveStratPrevPaused = false;
@@ -1689,12 +1718,13 @@
       document.querySelectorAll("#speed-controls button").forEach((b) => b.classList.remove("active"));
       btn.classList.add("active");
       speedMult = Number(btn.dataset.speed);
+      if (speedMult > 0) lastPlaySpeed = speedMult;
     };
   });
 
   const btnGapMode = document.getElementById("btn-gap-mode");
   function syncGapToggleLabel() {
-    btnGapMode.textContent = gapMode === "interval" ? "INT (adelante) ⇄" : "GAP (vs líder) ⇄";
+    btnGapMode.textContent = gapMode === "interval" ? "Intervalo" : "Al líder";
   }
   btnGapMode.onclick = () => {
     gapMode = gapMode === "interval" ? "leader" : "interval";
@@ -1926,6 +1956,7 @@
           complainCooldown: 0,
           aiPitLap: tire === "S" ? softPit + Math.floor(Math.random() * 2) : medPit + Math.floor(Math.random() * 2),
           lastAiDecisionLap: 0,
+          ...newCarFields(),
         });
       });
     });
@@ -1973,6 +2004,7 @@
       explosions2D: [],
       ammo: mpSession.role !== "none" && mpSession.mpMode === "coop" ? { host: 1, guest: 1 } : { host: 2, guest: 2 },
       log: { events: [], lapSnapshots: [] },
+      ...newStateFields(),
     };
     _frameSorted = null;
     if (ckpt) {
@@ -2485,7 +2517,7 @@
         state.phase = "RACING";
         logEvent("RACE_GREEN", null, {});
         if (window.FMAudio) FMAudio.playLightsOut();
-        addRadio("🚦", `¡SE APAGAN LOS SEMÁFOROS! ¡Arranca el ${currentCircuit.gpName}!`);
+        if (mpSession.role !== "guest") addRadio("🚦", `¡SE APAGAN LOS SEMÁFOROS! ¡Arranca el ${currentCircuit.gpName}!`);
         lightsTimeout = setTimeout(() => {
           lightsOverlay.classList.add("hidden");
           lightsTimeout = null;
@@ -2507,7 +2539,7 @@
     const holdBtn = document.getElementById(`hold-${c.id}`);
     if (holdBtn) {
       holdBtn.classList.toggle("active", c.holdPosition);
-      holdBtn.textContent = c.holdPosition ? "🛡️ MANTENIENDO" : "🛡️ NO ATACAR";
+      holdBtn.textContent = c.holdPosition ? "Sin atacar" : "No atacar";
     }
     if (c.holdPosition) {
       addRadio("ORDEN " + c.code, `"Copiado, no ataco a mi compañero. Mantengo posición."`, "pit");
@@ -2600,7 +2632,7 @@
     const boxBtn = document.getElementById(`box-${c.id}`);
     if (boxBtn) {
       boxBtn.classList.toggle("queued", c.pitQueued);
-      boxBtn.textContent = c.pitQueued ? `BOX (${c.nextTire}) ✓` : "BOXES";
+      setBoxText(boxBtn, c.pitQueued ? `BOX (${c.nextTire}) ✓` : "BOXES", `sales P${estRejoinPos(c)}`);
     }
     logEvent("BOX_ORDER", c.code, { queued: !!c.pitQueued, nextTire: c.nextTire });
     if (c.pitQueued) addRadio("📻 " + c.code, `"Box esta vuelta, montamos ${TIRES[c.nextTire].name}."`, "pit");
@@ -2625,15 +2657,42 @@
       executeT34Order(car);
     } else if (cmd === "rfTire" && Object.prototype.hasOwnProperty.call(TIRES, val) && state.phase === "RED_FLAG" && car.isRemoteHuman) {
       car._rfTire = val;
+    } else if (cmd === "defend") {
+      executeDefend(car);
+    } else if (cmd === "oil") {
+      executeOil(car);
+    } else if (cmd === "dec") {
+      const ans = FMRace.parseAnswer(val);
+      if (ans) answerDecision(humanSide(car), ans.id, ans.opt, car);
     }
+  }
+
+  // Status of a car for the tower and cards: host uses its own state, guest the snapshot
+  function fxOf(c) { return mpSession.role === "guest" ? (c.fx | 0) : carFx(c); }
+  function driverCars() { return state.cars.filter((c) => c.isPlayer); }
+  function recTire(c) {
+    try { return bestTire(c); } catch (_) { return c.tire; }
+  }
+  function gapLabel(o, c, ahead) {
+    if (!o) return "-";
+    if (o.pitState !== "TRACK") return `${o.code} BOX`;
+    const sec = Math.abs(o.progress - c.progress) * currentCircuit.baseLapSec;
+    if (sec > currentCircuit.baseLapSec * 0.92) return `${o.code} +1 V`;
+    return `${o.code} ${ahead ? "+" : ""}${sec.toFixed(1)} s`;
+  }
+  function defendText(c) {
+    if (c.defendLeft > 0) return "Activa";
+    if (c.defendCd > 0) return `Espera ${Math.ceil(c.defendCd)} v`;
+    return "Defender";
   }
 
   function buildDriverCards() {
     elDriverCards.innerHTML = "";
     const career = viewCareer();
     const showMorale = !!(career && career.mgmt);
-    state.cars.filter((c) => c.isPlayer).forEach((c) => {
+    driverCars().forEach((c) => {
       const showT34 = cannonMode() !== "off";
+      const showOil = ruleOn("oil");
       const mVal = Math.round(c.morale ?? 82);
       const mEmoji = mVal >= 70 ? "😊" : mVal >= 40 ? "😐" : "😡";
       const mCls = mVal >= 70 ? "high" : mVal >= 40 ? "mid" : "low";
@@ -2643,46 +2702,56 @@
       card.style.borderLeftColor = c.color;
       card.innerHTML = `
         <div class="d-top">
-          <div class="d-name"><span class="d-pos-tag" id="pos-${c.id}">P-</span> ${esc(c.name)} ${formatTraitBadges(c.traits)} ${showMorale ? `<span class="morale-pill ${mCls}" id="morale-${c.id}">${mEmoji} ${mVal}%</span>` : ""}</div>
-          <div class="order-btns">
-            <button class="btn-hold" id="hold-${c.id}" title="No atacar a tu compañero (mantiene posición sin pelear ni perder tiempo)">🛡️ NO ATACAR</button>
-            <button class="btn-order" id="order-${c.id}" title="Orden de equipo: pedir que deje pasar a su compañero">⇄ PASAR</button>
-          </div>
+          <span class="d-pos-tag" id="pos-${c.id}">P-</span>
+          <span class="d-name">${esc(c.name)} ${formatTraitBadges(c.traits)}</span>
+          ${showMorale ? `<span class="morale-pill ${mCls}" id="morale-${c.id}">${mEmoji} ${mVal}%</span>` : ""}
           <span class="tire-badge tire-${c.tire}" id="tbadge-${c.id}">${c.tire}</span>
         </div>
-        <div class="pit-window-alert hidden" id="pwin-${c.id}"></div>
+        <div class="d-sub">
+          <div class="d-gap" id="gap-${c.id}"></div>
+          <div class="pit-window-alert" id="pwin-${c.id}"></div>
+        </div>
         <div class="d-telemetry">
           <div class="bar-wrap">
             <div class="bar-label"><span id="tname-${c.id}">GOMA (${TIRES[c.tire].name})</span><span id="tlife-${c.id}">100%</span></div>
             <div class="bar-track tire-track"><div class="bar-fill" id="tbar-${c.id}" style="width:100%;background:${TIRES[c.tire].color}"></div></div>
+            <div class="tinfo" id="tinfo-${c.id}"></div>
           </div>
           <div class="bar-wrap">
             <div class="bar-label"><span>BATERÍA ERS</span><span id="ers-${c.id}">75%</span></div>
             <div class="bar-track"><div class="bar-fill" id="ersbar-${c.id}" style="width:75%;background:#b56bff"></div></div>
           </div>
         </div>
-        <div class="ctrl-row">
+        <div class="ctrl-pair">
+          <div class="ctrl-col">
           <span class="ctrl-label">RITMO</span>
           <div class="seg-group" data-driver="${c.id}" data-kind="pace">
-            <button data-val="save" class="${c.paceMode === "save" ? "active save" : ""}">Ahorrar</button>
-            <button data-val="normal" class="${c.paceMode === "normal" ? "active" : ""}">Normal</button>
-            <button data-val="push" class="${c.paceMode === "push" ? "active push" : ""}">Empujar</button>
+            <button data-val="save" class="${c.paceMode === "save" ? "active save" : ""}" title="Ahorrar goma y potencia (Q)">Ahorrar</button>
+            <button data-val="normal" class="${c.paceMode === "normal" ? "active" : ""}" title="Ritmo normal (W)">Normal</button>
+            <button data-val="push" class="${c.paceMode === "push" ? "active push" : ""}" title="Empujar: más rápido, gasta goma (E)">Empujar</button>
           </div>
-        </div>
-        <div class="ctrl-row">
+          </div>
+          <div class="ctrl-col">
           <span class="ctrl-label">ERS</span>
           <div class="seg-group" data-driver="${c.id}" data-kind="ers">
-            <button data-val="harvest" class="${c.ersMode === "harvest" ? "active save" : ""}">Cargar</button>
-            <button data-val="neutral" class="${c.ersMode === "neutral" ? "active" : ""}">Neutro</button>
-            <button data-val="attack" class="${c.ersMode === "attack" ? "active attack" : ""}">Atacar</button>
+            <button data-val="harvest" class="${c.ersMode === "harvest" ? "active save" : ""}" title="Cargar batería">Cargar</button>
+            <button data-val="neutral" class="${c.ersMode === "neutral" ? "active" : ""}" title="ERS neutro">Neutro</button>
+            <button data-val="attack" class="${c.ersMode === "attack" ? "active attack" : ""}" title="Usar batería para atacar">Atacar</button>
           </div>
+          </div>
+        </div>
+        <div class="d-tactics" id="tac-${c.id}">
+          <button class="btn-tac btn-def" id="def-${c.id}" title="Defender: cierra la puerta una vuelta. Cuesta ritmo y goma, luego hay que esperar 2 vueltas.">Defender</button>
+          <button class="btn-hold" id="hold-${c.id}" title="No atacar a tu compañero (mantiene posición sin pelear ni perder tiempo)">No atacar</button>
+          <button class="btn-order" id="order-${c.id}" title="Orden de equipo: pedir que deje pasar a su compañero">Ceder</button>
+          ${showT34 ? `<button class="btn-t34" id="t34-${c.id}" title="Disparar cañón T-34 85mm al coche directamente adelante (&lt;1.25 s)">T-34</button>` : ""}
+          ${showOil ? `<button class="btn-tac btn-oil" id="oil-${c.id}" title="Suelta aceite: quien lo pise patina. Una vez por escudería. A veces la FIA multa.">Aceite</button>` : ""}
         </div>
         <div class="pit-row">
           <div class="tire-pick" data-driver="${c.id}">
             ${["S", "M", "H", "I", "W"].map((t) => `<button data-tire="${t}" class="${c.nextTire === t ? "sel-" + t : ""}">${t}</button>`).join("")}
           </div>
-          ${showT34 ? `<button class="btn-t34" id="t34-${c.id}" title="Disparar cañón T-34 85mm al coche directamente adelante (&lt;1.25s)">🎯 T-34</button>` : ""}
-          <button class="btn-box" id="box-${c.id}">BOXES</button>
+          <button class="btn-box" id="box-${c.id}"><span class="bx-main"></span><span class="bx-sub"></span></button>
         </div>
       `;
       elDriverCards.appendChild(card);
@@ -2714,24 +2783,21 @@
         };
       });
 
-      // Bind HOLD POSITION ("No atacar") toggle
+      // HOLD POSITION ("No atacar") toggle
       const holdBtn = document.getElementById(`hold-${c.id}`);
       holdBtn.onclick = () => {
         if (!state || c.dnf || c.finished) return;
         logCmd(c, "hold", !c.holdPosition, mpSession.role === "guest" ? "guest_local" : "local");
         if (mpSession.role === "guest") {
           c.holdPosition = !c.holdPosition;
-          holdBtn.classList.toggle("active", c.holdPosition);
-          holdBtn.textContent = c.holdPosition ? "🛡️ MANTENIENDO" : "🛡️ NO ATACAR";
           sendGuestPlayerCmd(c, "hold", c.holdPosition);
           return;
         }
         executeHoldOrder(c);
       };
 
-      // Bind TEAM ORDER ("Dejar pasar") button with ego-based personality response
-      const orderBtn = document.getElementById(`order-${c.id}`);
-      orderBtn.onclick = () => {
+      // TEAM ORDER ("Dejar pasar") with ego-based personality response
+      document.getElementById(`order-${c.id}`).onclick = () => {
         if (!state || state.phase !== "RACING" || c.dnf || c.finished || c.pitState !== "TRACK") return;
         logCmd(c, "order", true, mpSession.role === "guest" ? "guest_local" : "local");
         if (mpSession.role === "guest") {
@@ -2740,6 +2806,21 @@
         }
         executeTeamOrder(c);
       };
+
+      document.getElementById(`def-${c.id}`).onclick = () => {
+        logCmd(c, "defend", true, mpSession.role === "guest" ? "guest_local" : "local");
+        if (mpSession.role === "guest") sendGuestPlayerCmd(c, "defend", null);
+        else executeDefend(c);
+      };
+
+      const oilBtn = document.getElementById(`oil-${c.id}`);
+      if (oilBtn) {
+        oilBtn.onclick = () => {
+          logCmd(c, "oil", true, mpSession.role === "guest" ? "guest_local" : "local");
+          if (mpSession.role === "guest") sendGuestPlayerCmd(c, "oil", null);
+          else executeOil(c);
+        };
+      }
 
       const t34Btn = document.getElementById(`t34-${c.id}`);
       if (t34Btn) {
@@ -2760,8 +2841,6 @@
         logCmd(c, "box", !c.pitQueued, mpSession.role === "guest" ? "guest_local" : "local");
         if (mpSession.role === "guest") {
           c.pitQueued = !c.pitQueued;
-          boxBtn.classList.toggle("queued", c.pitQueued);
-          boxBtn.textContent = c.pitQueued ? `BOX (${c.nextTire}) ✓` : "BOXES";
           sendGuestPlayerCmd(c, "box", c.pitQueued);
           return;
         }
@@ -2770,11 +2849,18 @@
     });
   }
 
+  function setBoxText(btn, main, sub) {
+    btn.querySelector(".bx-main").textContent = main;
+    btn.querySelector(".bx-sub").textContent = sub;
+  }
+
   function updateDriverCards() {
     const order = getSortedCars();
     const cir = currentCircuit;
-    state.cars.filter((c) => c.isPlayer).forEach((c) => {
-      const pos = order.indexOf(c) + 1;
+    const isGuest = mpSession.role === "guest";
+    driverCars().forEach((c) => {
+      const idx = order.indexOf(c);
+      const pos = idx + 1;
       const posEl = document.getElementById(`pos-${c.id}`);
       if (!posEl) return;
       posEl.textContent = c.dnf ? (c.dsq ? "DSQ" : "DNF") : `P${pos}`;
@@ -2788,40 +2874,52 @@
         moraleEl.className = `morale-pill ${mCls}`;
       }
 
+      const ahead = idx > 0 ? order[idx - 1] : null;
+      const behind = idx < order.length - 1 ? order[idx + 1] : null;
+      document.getElementById(`gap-${c.id}`).textContent = c.dnf ? "" : `▲ ${gapLabel(ahead, c, true)} · ▼ ${gapLabel(behind, c, false)}`;
+
       const t34Btn = document.getElementById(`t34-${c.id}`);
       if (t34Btn) {
-        const ammoHere = mpSession.role === "guest" ? (mpSession.guestT34Ammo || 0) : ammoOf("host");
-        const idx = order.indexOf(c);
-        const target = idx > 0 ? order[idx - 1] : null;
-        const gapSec = target && !target.dnf && target.pitState === "TRACK" ? (target.progress - c.progress) * cir.baseLapSec : 99;
+        const ammoHere = isGuest ? (mpSession.guestT34Ammo || 0) : ammoOf("host");
+        const target = ahead && !ahead.dnf && ahead.pitState === "TRACK" ? ahead : null;
+        const gapSec = target ? (target.progress - c.progress) * cir.baseLapSec : 99;
         const armed = !!(state.phase === "RACING" && !state.safetyCar && !state.vsc && ammoHere > 0 && !c.dnf && !c.finished && c.pitState === "TRACK" && target && gapSec > 0 && gapSec <= 1.25);
         t34Btn.disabled = !armed;
         t34Btn.classList.toggle("armed", armed);
         t34Btn.textContent = ammoHere > 0
-          ? (armed ? `🎯 FUEGO 85mm (${target.code})` : `🎯 T-34 (${ammoHere})`)
-          : "🎯 T-34 (0)";
+          ? (armed ? "¡Fuego!" : `T-34 · ${ammoHere}`)
+          : "T-34 · 0";
       }
 
-      // Planned pit window alert banner
+      // Tactical row: defend, hold, order, oil
+      const defBtn = document.getElementById(`def-${c.id}`);
+      const defOk = !c.dnf && !c.finished && c.pitState === "TRACK" && state.phase === "RACING" && !state.safetyCar && !state.vsc;
+      defBtn.disabled = !defOk || c.defendLeft > 0 || c.defendCd > 0;
+      defBtn.classList.toggle("active", c.defendLeft > 0);
+      defBtn.textContent = defendText(c);
+
+      const oilBtn = document.getElementById(`oil-${c.id}`);
+      if (oilBtn) {
+        const oilLeft = isGuest ? state.gOil === 1 : !state.oilUsed[c.teamId];
+        const oilOk = state.phase === "RACING" && !state.safetyCar && !state.vsc && !c.dnf && !c.finished && c.pitState === "TRACK" && c.lap >= 2 && oilLeft;
+        oilBtn.disabled = !oilOk || !oilTarget(c);
+        oilBtn.title = "Suelta aceite si tienes a alguien a menos de 1.5 s detrás. Una vez por escudería. A veces la FIA multa.";
+        oilBtn.textContent = oilLeft ? "Aceite" : "Usado";
+      }
+
+      // Planned pit window alert, always reserves its line
       const winEl = document.getElementById(`pwin-${c.id}`);
-      if (winEl) {
-        const nextStop = c.plan && c.plan.stops[c.pitCount];
-        if (!c.dnf && !c.finished && c.punctured) {
-          winEl.classList.remove("hidden");
-          winEl.innerHTML = `<span>💥 ¡PINCHAZO! Entra a boxes YA</span>`;
-        } else if (!c.dnf && !c.finished && nextStop && Math.abs(c.lap - nextStop.lap) <= 1 && c.pitState === "TRACK") {
-          winEl.classList.remove("hidden");
-          winEl.innerHTML = `<span>📋 Ventana plan: V${nextStop.lap} → ${TIRES[nextStop.tire].name}</span><span>${c.pitQueued ? "LISTO" : "TÚ DECIDES"}</span>`;
-        } else {
-          winEl.classList.add("hidden");
-        }
+      const nextStop = c.plan && c.plan.stops[c.pitCount];
+      if (!c.dnf && !c.finished && c.punctured) {
+        winEl.className = "pit-window-alert is-alert";
+        winEl.textContent = "💥 ¡Pinchazo! Box ya";
+      } else if (!c.dnf && !c.finished && nextStop && Math.abs(c.lap - nextStop.lap) <= 1 && c.pitState === "TRACK") {
+        winEl.className = "pit-window-alert";
+        winEl.textContent = c.pitQueued ? "Box pedido" : `Plan V${nextStop.lap} · ${TIRES[nextStop.tire].name}`;
+      } else {
+        winEl.className = "pit-window-alert is-empty";
+        winEl.textContent = "";
       }
-
-      // Live estimated pit rejoin position (integrated right into BOX button)
-      const estLossSec = state.safetyCar ? cir.pitNetLossEst * 0.54 : state.vsc ? cir.pitNetLossEst * 0.64 : cir.pitNetLossEst;
-      const projProg = c.progress - estLossSec / cir.baseLapSec;
-      let estPos = 1;
-      for (const other of state.cars) if (other !== c && !other.dnf && other.progress > projProg) estPos++;
 
       const tBadge = document.getElementById(`tbadge-${c.id}`);
       tBadge.textContent = c.tire;
@@ -2833,12 +2931,19 @@
       tbar.style.width = `${life}%`;
       tbar.style.background = life < 25 ? "#ff3b30" : TIRES[c.tire].color;
       tbar.classList.toggle("critical", life < 25);
+      const heat = Math.round(c.tireHeat ?? HEAT_START);
+      const hot = heat >= HEAT_SOFT;
       const tnameEl = document.getElementById(`tname-${c.id}`);
-      if (tnameEl) {
-        const heat = Math.round(c.tireHeat ?? HEAT_START);
-        tnameEl.textContent = `GOMA (${TIRES[c.tire].name}) · 🌡️ ${heat}°${heat >= HEAT_SOFT ? " ¡CALIENTE!" : ""}`;
-        tnameEl.classList.toggle("tire-hot", heat >= HEAT_SOFT);
-        tnameEl.title = "Temperatura de la goma. Empujar la sube; desde 70° empujar rinde cada vez menos y gasta más. Normal y Ahorrar la enfrían.";
+      tnameEl.textContent = `${TIRES[c.tire].name} · ${heat}°${hot ? " ¡caliente!" : ""}`;
+      tnameEl.classList.toggle("tire-hot", hot);
+      tnameEl.title = "Temperatura de la goma. Empujar la sube; desde 70° empujar rinde cada vez menos y gasta más. Normal y Ahorrar la enfrían.";
+      const tinfo = document.getElementById(`tinfo-${c.id}`);
+      const tl = tireLapsLeft(c);
+      const faltan = Math.max(0, cir.totalLaps - c.lap);
+      if (c.dnf) tinfo.textContent = "";
+      else {
+        tinfo.textContent = `Dura ~${Math.floor(tl)} v · faltan ${faltan}`;
+        tinfo.classList.toggle("is-warn", tl < faltan);
       }
 
       const ers = Math.round(c.ers);
@@ -2853,31 +2958,45 @@
         const isAheadOfMate = mate && c.progress > mate.progress && !c.dnf && !c.finished;
         orderBtn.disabled = !isAheadOfMate || c.orderCooldown > 0;
         orderBtn.classList.toggle("active", c.lettingPassTimer > 0);
-        orderBtn.textContent = c.lettingPassTimer > 0 ? "⇄ CEDIENDO" : "⇄ PASAR";
+        orderBtn.textContent = c.lettingPassTimer > 0 ? "Cediendo" : "Ceder";
       }
       const holdBtn = document.getElementById(`hold-${c.id}`);
       if (holdBtn) {
         holdBtn.disabled = c.dnf || c.finished;
         holdBtn.classList.toggle("active", c.holdPosition);
-        holdBtn.textContent = c.holdPosition ? "🛡️ MANTENIENDO" : "🛡️ NO ATACAR";
+        holdBtn.textContent = c.holdPosition ? "Sin atacar" : "No atacar";
       }
+
+      // Recommended tire marker
+      const rec = recTire(c);
+      const card = document.getElementById(`card-${c.id}`);
+      card.querySelectorAll(".tire-pick button").forEach((b) => {
+        const isRec = b.dataset.tire === rec;
+        b.classList.toggle("is-rec", isRec);
+        b.title = isRec ? "Recomendada" : `Montar ${TIRES[b.dataset.tire].name}`;
+        b.classList.toggle("sel-" + b.dataset.tire, c.nextTire === b.dataset.tire);
+      });
+
+      // Box button: main line and what the stop would cost
+      const estLossSec = pitLossNow();
+      const estPos = estRejoinPos(c);
       if (c.dnf) {
-        boxBtn.textContent = `DNF (${c.dnfReason})`;
+        setBoxText(boxBtn, "Abandono", c.dnfReason);
         boxBtn.classList.remove("queued");
       } else if (c.pitState === "PIT_BOX") {
-        boxBtn.textContent = `EN BOX (${c.pitTimer.toFixed(1)}s)`;
+        setBoxText(boxBtn, `EN BOX (${c.pitTimer.toFixed(1)} s)`, "");
         boxBtn.classList.add("queued");
       } else if (c.doubleStacked) {
-        boxBtn.textContent = "DOUBLE STACK...";
+        setBoxText(boxBtn, "DOUBLE STACK...", "");
         boxBtn.classList.add("queued");
       } else if (c.pitState === "PIT_IN" || c.pitState === "PIT_OUT") {
-        boxBtn.textContent = "PIT LANE...";
+        setBoxText(boxBtn, "PIT LANE...", "");
         boxBtn.classList.add("queued");
       } else if (c.pitQueued) {
-        boxBtn.textContent = `BOX (${c.nextTire}) → P${estPos} ✓`;
+        setBoxText(boxBtn, `BOX (${c.nextTire}) ✓`, `sales P${estPos}`);
         boxBtn.classList.add("queued");
       } else {
-        boxBtn.textContent = `BOXES → P${estPos} (-${Math.round(estLossSec)}s)`;
+        setBoxText(boxBtn, "BOXES", `sales P${estPos} · -${Math.round(estLossSec)} s`);
         boxBtn.classList.remove("queued");
       }
     });
@@ -2906,6 +3025,7 @@
 
   function triggerRedFlag(reason) {
     _frameSorted = null;
+    if (state && state.dec) ["host", "guest"].forEach((side) => closeDecision(side, "void"));
     state.redFlag = true;
     state.redFlagUsed = true;
     state.phase = "RED_FLAG";
@@ -2933,17 +3053,22 @@
     }
     const pCars = state.cars.filter((c) => c.isPlayer && !c.dnf);
     const opts = state.weather >= WET_LIGHT ? ["I", "W", "S", "M"] : ["S", "M", "H", "I"];
+    const lapsToGo = Math.max(0, currentCircuit.totalLaps - Math.max(...state.cars.map((c) => c.lap)));
+    document.getElementById("redflag-hint").textContent = `Quedan ${lapsToGo} ${lapsToGo === 1 ? "vuelta" : "vueltas"}. Elige las gomas para el relanzamiento. No pierdes tiempo.`;
     pCars.forEach((c, idx) => {
-      redFlagChoice[idx] = state.weather >= WET_HEAVY ? "W" : state.weather >= WET_LIGHT ? "I" : "S";
+      redFlagChoice[idx] = bestTire(c);
       if (isGuest) sendGuestPlayerCmd(c, "rfTire", redFlagChoice[idx]);
       const row = document.createElement("div");
       row.className = "st-row";
       row.innerHTML = `<span>#${c.num} ${esc(c.name)} (actual: ${c.tire} ${Math.round(c.tireLife)}%)</span>`;
       const picks = document.createElement("div");
       picks.className = "tire-pick";
+      const recTyre = recTire(c);
       opts.forEach((t) => {
         const b = document.createElement("button");
         b.textContent = t;
+        b.title = `${t === recTyre ? "Recomendada · " : ""}${TIRES[t].name}: dura ~${Math.floor(FMRace.lapsLeft(TIRES, t, 100, currentCircuit.wearFactor))} v`;
+        if (t === recTyre) b.dataset.rec = "1";
         if (redFlagChoice[idx] === t) b.className = `sel-${t}`;
         b.onclick = () => {
           redFlagChoice[idx] = t;
@@ -3074,7 +3199,7 @@
 
   function stepTireHeat(c, deltaProg, neutralized, isAggressive) {
     const h = c.tireHeat ?? HEAT_START;
-    const mode = neutralized ? "save" : c.paceMode;
+    const mode = neutralized || c.easeLeft > 0 ? "save" : c.paceMode;
     let rate = HEAT_PER_LAP[mode] ?? 0;
     if (rate > 0) rate *= (HEAT_TIRE[c.tire] ?? 1) * (isAggressive ? 1.15 : 1);
     else if (h <= HEAT_FLOOR[mode]) return;
@@ -3091,12 +3216,315 @@
     return wants && h < limit ? "push" : "normal";
   }
 
+  // ===== PHASE 3: RADIO DECISIONS, DEFEND, OIL SLICKS, INCIDENTS (host decides, guest mirrors) =====
+  function newCarFields() {
+    return { defendLeft: 0, defendCd: 0, slipLeft: 0, easeLeft: 0, limpLeft: 0, evEng: false, evLim: false, asked: [], stuckT: 0 };
+  }
+  function newStateFields() {
+    return { dec: { host: null, guest: null }, decSeq: 0, decGap: { host: 0, guest: 0 }, oilUsed: {}, oil: [], tail: false, tailT: 0, skipTail: false };
+  }
+  function humanSide(c) { return c.isPlayer ? "host" : c.isRemoteHuman ? "guest" : null; }
+  // An open radio decision forces real time (1x) so the player can answer
+  function simSpeed() {
+    if (speedMult > 1 && state && state.dec && (state.dec.host || state.dec.guest)) return 1;
+    return speedMult;
+  }
+  function pitLossNow() {
+    const cir = currentCircuit;
+    return state.safetyCar ? cir.pitNetLossEst * 0.54 : state.vsc ? cir.pitNetLossEst * 0.64 : cir.pitNetLossEst;
+  }
+  // Position the car would rejoin in if it boxed now
+  function estRejoinPos(c) {
+    const projProg = c.progress - pitLossNow() / currentCircuit.baseLapSec;
+    let pos = 1;
+    for (const other of state.cars) if (other !== c && !other.dnf && other.progress > projProg) pos++;
+    return pos;
+  }
+  function wearNow(c, mode = c.paceMode) {
+    const traits = c.traits || [];
+    const traitMult = (traits.includes("tireWhisperer") ? 0.84 : 1) * (traits.includes("aggressive") ? 1.14 : 1);
+    const dryWetMult = state.weather < 0.2 ? (c.tire === "W" ? 2.8 : c.tire === "I" ? 2.1 : 1) : 1;
+    return (PACE_WEAR[mode] ?? 1) * traitMult * (c.wearMult || 1) * (1.12 - ((c.tireMgmt || 0) / 100) * 0.22) * dryWetMult;
+  }
+  function tireLapsLeft(c) {
+    return FMRace.lapsLeft(TIRES, c.tire, c.tireLife, currentCircuit.wearFactor, wearNow(c));
+  }
+  function bestTire(c) {
+    return FMRace.suggestTire({
+      tires: TIRES,
+      weather: state.weather,
+      wear: currentCircuit.wearFactor,
+      lapsRem: currentCircuit.totalLaps - c.lap,
+      used: [...c.usedCompounds],
+      hadRain: state.hadRain,
+    });
+  }
+  function carFx(c) {
+    if (c.slipLeft > 0) return 3;
+    if (c.limpLeft > 0) return 2;
+    if (c.easeLeft > 0) return 1;
+    return 0;
+  }
+  // Radio line for one car: local for the host and AI, straight to the guest for a remote human
+  function carRadio(c, tag, text, type = "") {
+    if (c.isRemoteHuman && !c.isPlayer) {
+      if (window.FMNet2P && FMNet2P.getState().connected) FMNet2P.send({ type: "RADIO_SYNC", tag, text, msgType: type });
+    } else addRadio(tag, text, type);
+  }
+
+  function openDecision(c, d) {
+    const side = humanSide(c);
+    if (!side || state.dec[side]) return false;
+    const dec = { id: ++state.decSeq, carId: c.id, why: "", tire: "M", pos: 1, loss: 0, n: 0, other: "", left: RK.DEC_SEC, ...d };
+    if (dec.kind === "box") {
+      dec.pos = estRejoinPos(c);
+      dec.loss = Math.round(pitLossNow());
+    }
+    state.dec[side] = dec;
+    state._ckptDirty = true;
+    logEvent("DECISION_OPEN", c.code, { kind: dec.kind, why: dec.why, tire: dec.tire });
+    if (side === "host" && window.FMAudio && typeof FMAudio.playRadioChirp === "function") FMAudio.playRadioChirp("warn");
+    return true;
+  }
+  function closeDecision(side, how) {
+    const d = state.dec[side];
+    if (!d) return;
+    const c = state.cars.find((x) => x.id === d.carId);
+    logEvent("DECISION_CLOSED", c ? c.code : null, { kind: d.kind, why: d.why, choice: how });
+    state.dec[side] = null;
+    state.decGap[side] = RK.DEC_GAP_LAPS * currentCircuit.baseLapSec;
+    state._ckptDirty = true;
+  }
+  function resolveDecision(c, d, opt) {
+    if (d.kind === "box") {
+      if (opt === "a") {
+        c.nextTire = d.tire;
+        if (!c.pitQueued && c.pitState === "TRACK") executeBoxOrder(c, true);
+      }
+    } else if (d.kind === "swap") {
+      if (opt === "a") executeTeamOrder(c);
+    } else {
+      runIncident(c, d.kind, opt === "b");
+    }
+  }
+  function answerDecision(side, id, opt, car) {
+    const d = side ? state.dec[side] : null;
+    const ok = state.phase === "RACING" && d && d.id === id && car && d.carId === car.id && !car.dnf && !car.finished;
+    if (!ok) {
+      rejectCmd(car, "dec", "no_decision");
+      return false;
+    }
+    resolveDecision(car, d, opt);
+    closeDecision(side, opt);
+    return true;
+  }
+  function runIncident(c, kind, risk) {
+    const human = !!humanSide(c);
+    let bad = false;
+    if (kind === "engine") {
+      if (!risk) c.easeLeft = RK.ENG_EASE;
+      else if (Math.random() < RK.ENG_RISK) { c.limpLeft = RK.ENG_LIMP; bad = true; }
+    } else if (!risk) {
+      c.easeLeft = RK.LIM_EASE;
+    } else if (Math.random() < RK.LIM_RISK) {
+      c.fiaTimePenalty += RK.LIM_PEN;
+      bad = true;
+    }
+    state._ckptDirty = true;
+    logEvent("INCIDENT", c.code, { kind, risk: !!risk, bad });
+    if (!risk) {
+      if (human) carRadio(c, "RADIO " + c.code, `"Copiado, aflojo una vuelta."`);
+    } else if (bad) {
+      if (kind === "engine") addRadio("MOTOR " + c.code, `¡${c.name} pierde potencia!`, "warn");
+      else addRadio("FIA", `+${RK.LIM_PEN} s a ${c.name} por límites de pista.`, "warn");
+    } else if (human) {
+      carRadio(c, "RADIO " + c.code, `"Todo en orden, seguimos."`);
+    }
+  }
+  // Runs once per step with real dt; voids, or resolves on timeout, any open decision
+  function stepDecisions(dt, simDt) {
+    ["host", "guest"].forEach((side) => {
+      const d = state.dec[side];
+      if (!d) {
+        state.decGap[side] = Math.max(0, state.decGap[side] - simDt);
+        return;
+      }
+      const c = state.cars.find((x) => x.id === d.carId);
+      const mate = c && d.kind === "swap" ? state.cars.find((x) => x.teamId === c.teamId && x !== c) : null;
+      const gone = !c || c.dnf || c.finished
+        || (d.kind === "box" && (c.pitQueued || c.pitState !== "TRACK"))
+        || (mate && mate.progress > c.progress)
+        || (side === "guest" && !state.cars.some((x) => x.isRemoteHuman));
+      if (gone) { closeDecision(side, "void"); return; }
+      if (d.kind === "box") {
+        d.pos = estRejoinPos(c);
+        d.loss = Math.round(pitLossNow());
+      }
+      d.left -= dt;
+      if (d.left > 0) return;
+      resolveDecision(c, d, d.kind === "engine" || d.kind === "limits" ? "a" : "b");
+      closeDecision(side, "timeout");
+    });
+  }
+  // Opens at most one radio decision for a human car, by priority; each reason is asked once
+  function checkDecisions(c, ctx) {
+    const side = humanSide(c);
+    if (!side || state.dec[side] || state.decGap[side] > 0) return;
+    if (c.dnf || c.finished || c.punctured || c.pitState !== "TRACK" || c.progress <= 0.3) return;
+    const cir = currentCircuit;
+    const { ahead, lapsRem } = ctx;
+    const pit = c.pitCount;
+    const radarSrc = side === "guest" && guestForecast && mpSession.mpMode !== "coop" ? guestForecast : state.weatherPlan;
+    const radarAt = (k) => (radarSrc && radarSrc.forecast && radarSrc.forecast[Math.min(cir.totalLaps, k)]) || 0;
+    const dryTire = c.tire === "S" || c.tire === "M" || c.tire === "H";
+    const wetTire = c.tire === "I" || c.tire === "W";
+    const stop = c.plan ? c.plan.stops[pit] : null;
+    const mate = state.cars.find((x) => x.teamId === c.teamId && x !== c);
+    const mateBehind = !!mate && !mate.dnf && !mate.finished && mate.pitState === "TRACK"
+      && mate.progress < c.progress && (c.progress - mate.progress) * cir.baseLapSec < 1.25;
+    const best = bestTire(c);
+    const cands = [
+      { key: `rainNow:${pit}`, ok: !c.pitQueued && lapsRem >= 1 && state.weather >= WET_LIGHT && dryTire, why: "rainNow", tire: best },
+      { key: `dry:${pit}`, ok: !c.pitQueued && lapsRem >= 1 && state.weather < 0.2 && wetTire && radarAt(c.lap + 1) < WET_LIGHT, why: "dry", tire: best },
+      { key: state.safetyCar ? "neutral:sc" : "neutral:vsc", ok: !c.pitQueued && lapsRem >= 3 && (state.safetyCar || state.vsc) && c.lap >= 3
+        && (pit === 0 || c.tireLife < 55) && (pit === 0 || tireLapsLeft(c) < lapsRem), why: state.safetyCar ? "sc" : "vsc", tire: best },
+      { key: `worn:${pit}`, ok: !c.pitQueued && lapsRem >= 2 && c.tireLife < 26, why: "worn", tire: best },
+      { key: `plan:${pit}`, ok: !c.pitQueued && !!stop && c.lap === stop.lap && !c.alertedStops.has(pit), why: "plan", tire: stop ? stop.tire : "M" },
+      { key: `rainSoon:${pit}`, ok: !c.pitQueued && lapsRem >= 2 && state.weather < WET_LIGHT && dryTire
+        && (radarAt(c.lap + 1) >= WET_LIGHT || radarAt(c.lap + 2) >= WET_LIGHT), why: "rainSoon", tire: "I" },
+      { key: "undercut:0", ok: !c.pitQueued && lapsRem >= 3 && pit === 0 && c.lap >= 3 && state.weather < WET_LIGHT && c.tireLife < 62
+        && c.stuckT > 0.5 * cir.baseLapSec && !!ahead, why: "undercut", tire: best, other: ahead ? ahead.code : "" },
+      { key: `swap:${Math.floor(c.lap / 4)}`, ok: mateBehind && c.orderCooldown <= 0
+        && (mate.tireLife > c.tireLife + 8 || mate.paceStat > c.paceStat + 3), kind: "swap", other: mate ? mate.code : "" },
+    ];
+    for (const k of cands) {
+      if (!k.ok || c.asked.includes(k.key)) continue;
+      // Do not ask about a box that changes nothing
+      if (!k.kind && k.why !== "plan" && k.tire === c.tire && c.tireLife > 70) continue;
+      c.asked.push(k.key);
+      if (c.asked.length > 40) c.asked.shift();
+      if (k.why === "plan") {
+        c.alertedStops.add(pit);
+        logEvent("PIT_WINDOW_ALERT", c.code, { plannedLap: stop.lap, plannedTire: stop.tire });
+      }
+      if (k.kind === "swap") openDecision(c, { kind: "swap", other: k.other });
+      else openDecision(c, { kind: "box", why: k.why, tire: k.tire, other: k.other || "" });
+      return;
+    }
+  }
+  // One roll per lap for a clean car: engine trouble, or track limits when pushing
+  function rollIncident(c, gapAhead, gapBehind) {
+    const r = Math.random();
+    let kind = null;
+    if (r < RK.ENG_P && !c.evEng) kind = "engine";
+    else if (r < RK.ENG_P + RK.LIM_P && (c.pushT || 0) > 0.35 * currentCircuit.baseLapSec && !c.evLim) kind = "limits";
+    c.pushT = 0;
+    if (!kind) return;
+    if (kind === "engine") c.evEng = true;
+    else c.evLim = true;
+    if (humanSide(c)) {
+      if (!openDecision(c, { kind })) {
+        if (kind === "engine") c.evEng = false;
+        else c.evLim = false;
+      }
+      return;
+    }
+    runIncident(c, kind, FMRace.aiRisk(kind, { gapAhead, gapBehind, risk: c.riskAppetite }, Math.random));
+  }
+
+  function executeDefend(c) {
+    if (!state || !c || state.phase !== "RACING" || c.dnf || c.finished || c.pitState !== "TRACK"
+      || state.safetyCar || state.vsc || c.defendLeft > 0 || c.defendCd > 0) {
+      return rejectCmd(c, "defend", "not_allowed");
+    }
+    c.defendLeft = RK.DEFEND_LAPS;
+    c.defendCd = RK.DEFEND_LAPS + RK.DEFEND_CD;
+    state._ckptDirty = true;
+    logEvent("DEFEND", c.code, {});
+    if (humanSide(c)) carRadio(c, "RADIO " + c.code, `"Cierro la puerta una vuelta."`);
+  }
+
+  // True when a car moved past the absolute track position pos during this step
+  function oilCrossed(prevProg, prog, pos) {
+    return pos + Math.floor(prog - pos) > prevProg;
+  }
+  function executeOil(c) {
+    if (!state || !c) return undefined;
+    const cir = currentCircuit;
+    if (!ruleOn("oil")) return rejectCmd(c, "oil", "rule_off");
+    if (state.phase !== "RACING") return rejectCmd(c, "oil", "not_racing");
+    if (state.safetyCar || state.vsc) return rejectCmd(c, "oil", "neutralized");
+    if (c.dnf || c.finished || c.pitState !== "TRACK") return rejectCmd(c, "oil", "car_unavailable");
+    if (c.lap < 2) return rejectCmd(c, "oil", "too_early");
+    if (state.oilUsed[c.teamId]) return rejectCmd(c, "oil", "already_used");
+    if (!oilTarget(c)) return rejectCmd(c, "oil", "nobody_behind");
+    state.oilUsed[c.teamId] = true;
+    if (state.oil.length >= 14) state.oil.shift();
+    state.oil.push({ id: "o" + (++state.decSeq), teamId: c.teamId, prog: c.progress, until: state.raceTime + RK.OIL_LIFE_LAPS * cir.baseLapSec, hit: [c.id], slips: 0 });
+    state._ckptDirty = true;
+    logEvent("OIL_DROP", c.code, { team: c.teamName });
+    addRadio("🛢️ ACEITE", `¡${c.name} suelta aceite en la pista!`, "warn");
+    if (Math.random() < RK.OIL_FIA_P) {
+      c.fiaTimePenalty += RK.OIL_FIA_PEN;
+      logEvent("OIL_FIA", c.code, { penaltySec: RK.OIL_FIA_PEN });
+      addRadio("FIA", `+${RK.OIL_FIA_PEN} s a ${c.name} por tirar aceite.`, "warn");
+    }
+  }
+
+  function oilTarget(c) {
+    return state.cars.some((x) => {
+      if (x === c || x.dnf || x.finished || x.pitState !== "TRACK") return false;
+      const gap = (c.progress - x.progress) * currentCircuit.baseLapSec;
+      return gap >= 0 && gap < RK.OIL_GAP;
+    });
+  }
+
+  // Podium is done: the rest of the race goes on until the human cars cross the line or time runs out
+  function executeSkipTail() {
+    if (!state || mpSession.role === "guest" || !state.tail) return;
+    if (state.cars.some((c) => c.isRemoteHuman && !c.finished && !c.dnf)) return;
+    state._ckptDirty = true;
+    const wasPaused = state.paused;
+    const wasSpeed = speedMult;
+    state.paused = false;
+    speedMult = wasSpeed || 1;
+    const running = () => state.phase === "RACING" && state.cars.some((c) => (c.isPlayer || c.isRemoteHuman) && !c.finished && !c.dnf);
+    for (let i = 0; i < 20000 && running(); i++) stepSimulation(0.05);
+    state.paused = wasPaused;
+    speedMult = wasSpeed;
+  }
+
+  // Guest side: the decision shown to this player and the local answer
+  function myDecision() {
+    if (!state || !state.dec) return null;
+    const d = mpSession.role === "guest" ? state.dec.guest : state.dec.host;
+    if (!d) return null;
+    const ign = state._decIgnore;
+    if (ign && ign.id === d.id && performance.now() < ign.until) return null;
+    return d;
+  }
+  function localAnswer(opt) {
+    const d = myDecision();
+    if (!d || !state || (opt !== "a" && opt !== "b")) return false;
+    const car = state.cars.find((x) => x.id === d.carId);
+    const val = `${d.id}-${opt}`;
+    if (mpSession.role === "guest") {
+      logCmd(car, "dec", val, "guest_local");
+      sendGuestPlayerCmd(car, "dec", val);
+      state.dec.guest = null;
+      state._decIgnore = { id: d.id, until: performance.now() + 1500 };
+      return true;
+    }
+    logCmd(car, "dec", val, "local");
+    return answerDecision("host", d.id, opt, car);
+  }
+
   function stepSimulation(dt) {
     if (!state || state.phase !== "RACING" || state.paused || speedMult === 0) return;
     _frameSorted = null;
 
     const cir = currentCircuit;
-    const simDt = dt * speedMult * 2.4;
+    const simDt = dt * simSpeed() * 2.4;
     state.raceTime += simDt;
 
     const leaderProg = getLeaderProgress();
@@ -3166,15 +3594,20 @@
       }
     }
 
+    stepDecisions(dt, simDt);
     const sorted = getSortedCars();
 
+    // Gaps use the positions at the start of the step, so racing works the same at 1x and 8x
+    for (const c of sorted) c._p0 = c.progress;
     for (let rank = 0; rank < sorted.length; rank++) {
       const c = sorted[rank];
       if (c.finished || c.dnf) continue;
 
       const ahead = rank > 0 ? sorted[rank - 1] : null;
-      const gapLaps = ahead ? (ahead.progress - c.progress) : 99;
+      const gapLaps = ahead ? (ahead._p0 - c.progress) : 99;
       const gapSec = gapLaps * cir.baseLapSec;
+      if (ahead && ahead.pitState === "TRACK" && gapSec > 0 && gapSec < 1.2 && !state.safetyCar && !state.vsc) c.stuckT += simDt;
+      else c.stuckT = Math.max(0, c.stuckT - simDt * 2);
 
       // PIT LANE state machine
       if (c.pitState !== "TRACK") {
@@ -3338,7 +3771,11 @@
         const gapBehind = behind && !behind.dnf && behind.pitState === "TRACK" ? (c.progress - behind.progress) * cir.baseLapSec : 99;
         c.paceMode = aiPaceMode(c, ahead && ahead.pitState === "TRACK" ? gapSec : 99, gapBehind, cir.totalLaps - c.lap);
         c.ersMode = (gapSec < 1.0 && c.ers > 20) ? "attack" : (c.ers < 30 ? "harvest" : "neutral");
+        if (gapBehind < 0.9 && c.defendCd <= 0 && !state.safetyCar && !state.vsc && c.lap >= 2 && Math.random() < simDt * RK.DEFEND_AI_RATE * (0.5 + c.riskAppetite)) executeDefend(c);
+        if (ruleOn("oil") && c.lap >= 3 && gapBehind < 0.9 && !state.oilUsed[c.teamId] && Math.random() < simDt * RK.OIL_AI_RATE) executeOil(c);
       }
+
+      if (c.isPlayer || c.isRemoteHuman) checkDecisions(c, { ahead, lapsRem: cir.totalLaps - c.lap });
 
       // Physics, Driver Traits & Track Evolution
       const tInfo = TIRES[c.tire];
@@ -3365,7 +3802,9 @@
       // Wet tires overheat & shred fast on dry asphalt; SC/VSC significantly reduces tire wear
       const dryWetWearMult = state.weather < 0.20 ? (c.tire === "W" ? 2.8 : c.tire === "I" ? 2.1 : 1.0) : 1.0;
       const scWearMult = (state.safetyCar || state.vsc) ? 0.35 : 1.0;
-      const wearMult = (PACE_WEAR[c.paceMode] ?? 1) * (1 + overheat * 0.5) * traitWearMult * dryWetWearMult * scWearMult * (c.wearMult || 1);
+      const wearMult = (PACE_WEAR[c.paceMode] ?? 1) * (1 + overheat * 0.5) * traitWearMult * dryWetWearMult * scWearMult * (c.wearMult || 1) * (c.defendLeft > 0 ? RK.DEFEND_WEAR : 1);
+
+      if (c.paceMode === "push" && !state.safetyCar && !state.vsc) c.pushT = (c.pushT || 0) + simDt;
 
       let ersMult = 1.0;
       if (state.safetyCar || state.vsc) {
@@ -3471,23 +3910,6 @@
         }
       }
 
-      // Player planned pit window reminder (advisory only — player decides!)
-      if ((c.isPlayer || c.isRemoteHuman) && c.plan) {
-        const nextStop = c.plan.stops[c.pitCount];
-        if (nextStop && c.lap === nextStop.lap && !c.alertedStops.has(c.pitCount)) {
-          c.alertedStops.add(c.pitCount);
-          logEvent("PIT_WINDOW_ALERT", c.code, { plannedLap: nextStop.lap, plannedTire: nextStop.tire });
-          const alertTag = "📋 ESTRATEGIA " + c.code;
-          const alertText = `Ventana de parada planificada (V${nextStop.lap} → ${TIRES[nextStop.tire].name}). Tú decides si entras.`;
-          if (c.isPlayer) {
-            addRadio(alertTag, alertText, "pit");
-          } else if (window.FMNet2P && FMNet2P.getState().connected) {
-            // Remote guest's car: the alert goes only to that guest, not to the host radio
-            FMNet2P.send({ type: "RADIO_SYNC", tag: alertTag, text: alertText, msgType: "pit" });
-          }
-        }
-      }
-
       // Team order timers & high-ego radio complaints when stuck behind teammate
       if (c.orderCooldown > 0) c.orderCooldown = Math.max(0, c.orderCooldown - simDt);
       if (c.complainCooldown > 0) c.complainCooldown = Math.max(0, c.complainCooldown - simDt);
@@ -3506,7 +3928,8 @@
 
       const punctureMult = c.punctured ? 0.56 : 1.0;
       const yieldMult = c.lettingPassTimer > 0 ? 0.84 : 1.0;
-      let lapSpeed = (1 / cir.baseLapSec) * skillFactor * grip * paceMult * ersMult * drsMult * scFactor * punctureMult * yieldMult;
+      let lapSpeed = (1 / cir.baseLapSec) * skillFactor * grip * paceMult * ersMult * drsMult * scFactor * punctureMult * yieldMult
+        * (c.defendLeft > 0 ? RK.DEFEND_SPEED : 1) * (c.easeLeft > 0 ? RK.EASE_SPEED : 1) * (c.limpLeft > 0 ? RK.LIMP_SPEED : 1) * (c.slipLeft > 0 ? RK.SLIP_SPEED : 1);
 
       if (c.lettingPassTimer > 0) {
         c.targetLateral = 9.5;
@@ -3524,8 +3947,14 @@
       } else if (ahead && ahead.pitState === "TRACK" && gapLaps > 0 && gapLaps < 0.009) {
         const aggrBonus = isAggressive ? 0.22 : 0;
         // Pushing helps to find the gap, it does not open it by itself
+        // A defended position holds until the chaser finds the gap; a much faster car just drives by
+        const attack = (c.racecraft > ahead.racecraft ? 0.1 : 0) + (c.paceMode === "push" ? 0.15 * (1 - overheat) : 0) + (c.drsActive ? 0.2 : 0) + aggrBonus * 0.5;
+        if (ahead.defendLeft > 0 && Math.random() < (simDt / cir.baseLapSec) * (RK.DEFEND_BREAK + attack)) ahead.defendLeft = 0;
+        const guarded = ahead.defendLeft > 0 && lapSpeed < (ahead._lastLapSpeed || 0) * RK.DEFEND_EDGE;
         const passChance = (c.racecraft > ahead.racecraft ? 0.35 + aggrBonus : 0) + (c.paceMode === "push" ? 0.3 * (1 - overheat) : 0);
-        if (c.drsActive || ahead.lettingPassTimer > 0 || Math.random() < passChance * cir.overtakeEase) {
+        if (guarded && ahead.lettingPassTimer <= 0) {
+          lapSpeed = Math.min(lapSpeed * (0.972 + 0.008 * cir.overtakeEase), ahead._lastLapSpeed * (gapSec < 0.45 ? 0.985 : 0.998));
+        } else if (c.drsActive || ahead.lettingPassTimer > 0 || Math.random() < passChance * cir.overtakeEase) {
           c.targetLateral = ahead.lateral > 0 ? -7 : 7;
         } else {
           lapSpeed *= (0.972 + 0.008 * cir.overtakeEase);
@@ -3539,6 +3968,11 @@
       const prevProg = c.progress;
       const deltaProg = lapSpeed * (cornerFactor / 0.84) * simDt;
       c.progress += deltaProg;
+      c.defendLeft = Math.max(0, c.defendLeft - deltaProg);
+      c.defendCd = Math.max(0, c.defendCd - deltaProg);
+      c.easeLeft = Math.max(0, c.easeLeft - deltaProg);
+      c.limpLeft = Math.max(0, c.limpLeft - deltaProg);
+      c.slipLeft = Math.max(0, c.slipLeft - simDt);
 
       // Hard physical no-pass barrier under SC/VSC (impossible to overtake car ahead on track)
       if ((state.safetyCar || state.vsc) && ahead && ahead.pitState === "TRACK" && !ahead.dnf && !ahead.finished) {
@@ -3567,8 +4001,32 @@
         continue;
       }
 
+      // Oil slicks: a car crossing one may slide (not under SC/VSC)
+      if (state.oil.length && c.pitState === "TRACK") {
+        for (const o of state.oil) {
+          if (state.raceTime > o.until || o.hit.includes(c.id) || !oilCrossed(prevProg, c.progress, o.prog)) continue;
+          if (o.hit.length < 30) o.hit.push(c.id);
+          state._ckptDirty = true;
+          if (state.safetyCar || state.vsc) continue;
+          let slipP = state.weather >= WET_LIGHT ? RK.OIL_SLIP_WET : RK.OIL_SLIP_P;
+          if (c.traits && c.traits.includes("rainMaster")) slipP *= 0.6;
+          if (Math.random() < slipP) {
+            c.slipLeft = RK.OIL_SEC;
+            if (++o.slips >= RK.OIL_MAX_SLIPS) o.until = 0; // cleaned by the cars that slid on it
+            c.tireLife = Math.max(1, c.tireLife - RK.OIL_WEAR);
+            logEvent("OIL_SLIP", c.code, { team: c.teamName });
+            // Only news worth reading: the podium fight and the human cars
+            if (rank < 3 || humanSide(c)) addRadio("⚠️ ACEITE", `¡${c.name} patina en el aceite!`, "warn");
+          }
+        }
+      }
+
       if (Math.floor(c.progress) > Math.floor(prevProg) && c.progress >= 1) {
         const completedLap = Math.floor(c.progress);
+        if (!state.safetyCar && !state.vsc && completedLap >= 2 && completedLap < cir.totalLaps - 1) {
+          const behindC = sorted[rank + 1];
+          rollIncident(c, gapSec, behindC ? (c.progress - behindC.progress) * cir.baseLapSec : 99);
+        }
         const lapTime = state.raceTime - c.lapStartTime;
         c.lapStartTime = state.raceTime;
         const lapValid = !c.wasPitOutLap && completedLap >= 2 && lapTime > cir.baseLapSec * 0.65 && lapTime < cir.baseLapSec * 1.45;
@@ -3598,6 +4056,8 @@
         }
       }
     }
+
+    if (state.oil.length) state.oil = state.oil.filter((o) => state.raceTime <= o.until);
 
     // Smooth lateral anti-clipping separation (NEVER teleports cars backwards! Only steers side-by-side on the SAME lap)
     _frameSorted = null;
@@ -3629,20 +4089,31 @@
 
     const finishedCount = state.cars.filter((c) => c.finished).length;
     const activeCount = state.cars.filter((c) => !c.dnf).length;
-    // End race as soon as the podium (top 3) crosses the line, simulating the rest smoothly!
+    // Podium (top 3) crossed: the human cars keep racing; the rest is simulated only when they finish or time runs out
     if (finishedCount >= Math.min(3, activeCount)) {
+      const humansLeft = state.cars.some((c) => (c.isPlayer || c.isRemoteHuman) && !c.finished && !c.dnf);
+      if (!state.tail) {
+        state.tail = true;
+        state.tailT = state.raceTime;
+        state._ckptDirty = true;
+        if (humansLeft) addRadio("🏁", "Podio completo. La carrera sigue hasta que crucen tus autos.");
+      }
+      if (humansLeft && !state.skipTail && state.raceTime <= state.tailT + RK.TAIL_LAPS * cir.baseLapSec) return;
+      const projectedTime = (c) => {
+        let speed = Math.max(1 / (cir.baseLapSec * 1.35), c._lastLapSpeed || (1 / cir.baseLapSec));
+        if (c.punctured) speed = Math.min(speed, 1 / (cir.baseLapSec * 1.6));
+        const pit = c.pitState === "TRACK" ? (c.punctured ? cir.pitNetLossEst : 0) : cir.pitNetLossEst;
+        return state.raceTime + Math.max(0.002, cir.totalLaps - c.progress) / speed + pit;
+      };
       const remaining = state.cars
         .filter((c) => !c.finished && !c.dnf)
-        .sort((a, b) => b.progress - a.progress);
+        .sort((a, b) => projectedTime(a) - projectedTime(b));
       let prevFinish = Math.max(state.raceTime, ...state.cars.filter((c) => c.finished).map((c) => c.finishTime));
       remaining.forEach((c) => {
         if ((c.pitState === "PIT_IN" || c.pitState === "PIT_BOX") && c.nextTire) {
           c.usedCompounds.add(c.nextTire);
         }
-        const remLaps = Math.max(0.002, cir.totalLaps - c.progress);
-        const estSpeed = Math.max(1 / (cir.baseLapSec * 1.35), c._lastLapSpeed || (1 / cir.baseLapSec));
-        const pitExtra = c.pitState !== "TRACK" ? cir.pitNetLossEst * 0.45 : 0;
-        const projected = state.raceTime + remLaps / estSpeed + pitExtra;
+        const projected = projectedTime(c);
         c.finishTime = Math.max(prevFinish + 0.08, projected);
         prevFinish = c.finishTime;
         c.finished = true;
@@ -3819,14 +4290,19 @@
 
       const meta = document.createElement("span");
       meta.className = "t-meta";
-      const teamText = document.createTextNode("");
+      const teamText = document.createElement("span");
+      teamText.className = "t-team";
       const drsPill = document.createElement("span");
       drsPill.className = "pill-drs hidden";
       drsPill.textContent = "DRS";
       const flPill = document.createElement("span");
       flPill.className = "pill-fl hidden";
       flPill.textContent = "FL";
-      meta.append(teamText, drsPill, flPill);
+      const tag = document.createElement("span");
+      tag.className = "t-tag hidden";
+      meta.append(teamText, tag, drsPill, flPill);
+      const delta = document.createElement("span");
+      delta.className = "t-delta";
 
       const gap = document.createElement("span");
       gap.className = "t-gap";
@@ -3837,11 +4313,140 @@
       ringInner.className = "tire-inner";
       ring.appendChild(ringInner);
 
-      row.append(pos, bar, code, meta, gap, ring);
+      row.append(pos, delta, bar, code, meta, gap, ring);
       frag.appendChild(row);
-      timingRowRefs.push({ row, pos, bar, code, teamText, drsPill, flPill, gap, ring, ringInner });
+      timingRowRefs.push({ row, pos, delta, bar, code, teamText, tag, drsPill, flPill, gap, ring, ringInner });
     }
     elTiming.appendChild(frag);
+  }
+
+  // ===== RACE UI: radio decision, tail, hints, oil, keys, pause (blocks D, E, F) =====
+  const raceUi = {
+    rd: document.getElementById("race-decision"),
+    rdTitle: document.getElementById("rd-title"),
+    rdText: document.getElementById("rd-text"),
+    rdFill: document.getElementById("rd-bar-fill"),
+    rdA: document.getElementById("rd-a"),
+    rdB: document.getElementById("rd-b"),
+    rdNote: document.getElementById("rd-note"),
+    hint: document.getElementById("race-hint"),
+    skip: document.getElementById("btn-skip-tail"),
+    oil: document.getElementById("hud-oil"),
+    oilN: document.getElementById("hud-oil-n"),
+  };
+  let rdShownId = 0;
+  let lastPlaySpeed = 1;
+  function raceSpeedNow() {
+    if (mpSession.role === "guest") return state.paused ? 0 : (state._netSpeedMult || 1);
+    return speedMult;
+  }
+  function renderDecision() {
+    if (!state || !raceUi.rd) return;
+    const d = myDecision();
+    const c = d ? state.cars.find((x) => x.id === d.carId) : null;
+    const spd = raceSpeedNow();
+    const shown = !!(d && c && state.phase === "RACING");
+    raceUi.rd.classList.toggle("hidden", !shown);
+    if (shown) {
+      if (rdShownId !== d.id) {
+        rdShownId = d.id;
+        if (mpSession.role === "guest") {
+          if (!standingsModal.classList.contains("hidden")) closeStandings();
+          if (!pauseModal.classList.contains("hidden")) closePauseMenu();
+          if (!liveStrategyModal.classList.contains("hidden")) document.getElementById("btn-live-strat-close").click();
+        }
+        const t = FMRace.decisionText(d, c.code);
+        raceUi.rdTitle.textContent = t.title;
+        raceUi.rdA.querySelector(".rd-label").textContent = t.a;
+        raceUi.rdB.querySelector(".rd-label").textContent = t.b;
+      }
+      const text = FMRace.decisionText(d, c.code).text; // the pit estimate changes while it is open
+      if (raceUi.rdText.textContent !== text) raceUi.rdText.textContent = text;
+      raceUi.rdFill.style.width = `${Math.max(0, Math.min(100, (d.left / RK.DEC_SEC) * 100))}%`;
+      raceUi.rdNote.textContent = "La carrera baja a 1x mientras decides";
+      raceUi.rdNote.classList.toggle("hidden", !(spd > 1));
+    } else rdShownId = 0;
+
+    // Hint line: what the rest of the pit wall is doing
+    const other = mpSession.role === "guest" ? null : state.dec.guest;
+    const remoteRunning = state.cars.some((x) => x.isRemoteHuman && !x.finished && !x.dnf);
+    const canSkip = mpSession.role !== "guest" && !!state.tail && !state.skipTail && !remoteRunning && state.phase !== "FINISHED";
+    let hint = "";
+    if (!shown && other && spd > 1) hint = mpSession.mpMode === "coop" ? "La carrera va a 1x: tu compañero responde a su radio" : "La carrera va a 1x: tu rival responde a su radio";
+    else if (mpSession.role === "guest" && state.tail) hint = "Podio completo";
+    raceUi.hint.textContent = hint;
+    raceUi.hint.classList.toggle("hidden", !hint);
+    raceUi.skip.classList.toggle("hidden", !canSkip);
+
+    const oilCount = mpSession.role === "guest" ? (state.oilN || 0) : state.oil.length;
+    raceUi.oilN.textContent = String(oilCount);
+    raceUi.oil.classList.toggle("hidden", !(oilCount > 0));
+  }
+  raceUi.rdA.onclick = () => { localAnswer("a"); renderDecision(); };
+  raceUi.rdB.onclick = () => { localAnswer("b"); renderDecision(); };
+  raceUi.skip.onclick = () => { executeSkipTail(); renderDecision(); };
+
+  function togglePauseKey() {
+    const cur = raceSpeedNow();
+    const target = cur === 0 ? lastPlaySpeed : 0;
+    const b = document.querySelector(`#speed-controls button[data-speed="${target}"]`);
+    if (b) b.click();
+  }
+  function stepSpeedKey(dir) {
+    const seq = [1, 2, 4, 8];
+    const cur = raceSpeedNow();
+    const i = seq.indexOf(cur);
+    let next = -1;
+    if (dir > 0) next = i < 0 ? (cur === 0 ? 0 : -1) : Math.min(seq.length - 1, i + 1);
+    else if (i > 0) next = i - 1;
+    if (next < 0) return;
+    const b = document.querySelector(`#speed-controls button[data-speed="${seq[next]}"]`);
+    if (b) b.click();
+  }
+  const RACE_PACE = { q: "save", w: "normal", e: "push", a: "save", s: "normal", d: "push" };
+  // One listener for the race keys; ignored while typing or with a modal open
+  window.addEventListener("keydown", (e) => {
+    if (e.repeat || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (!state || state.phase !== "RACING") return;
+    const tgt = e.target;
+    if (tgt && tgt.closest && tgt.closest("input, textarea, select, [contenteditable]")) return;
+    if (document.querySelector(".modal-backdrop:not(.hidden)")) return;
+    const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+    const cars = driverCars();
+    const act = (fn) => { e.preventDefault(); fn(); };
+    const click = (sel) => { const b = document.querySelector(sel); if (b && !b.disabled) b.click(); };
+    const c1 = cars[0], c2 = cars[1];
+    if (k === " " || k === "Spacebar") {
+      e.preventDefault();
+      if (document.activeElement && document.activeElement.tagName === "BUTTON") document.activeElement.blur();
+      togglePauseKey();
+    } else if (k === "1" || k === "2") {
+      if (!myDecision()) return;
+      act(() => { localAnswer(k === "1" ? "a" : "b"); renderDecision(); });
+    } else if (k === "+" || k === "=") act(() => stepSpeedKey(1));
+    else if (k === "-" || k === "_") act(() => stepSpeedKey(-1));
+    else if (RACE_PACE[k]) {
+      const car = "qwe".includes(k) ? c1 : c2;
+      if (car) act(() => click(`#card-${car.id} .seg-group[data-kind="pace"] button[data-val="${RACE_PACE[k]}"]`));
+    } else if (k === "r" || k === "f") {
+      const car = k === "r" ? c1 : c2;
+      if (car) act(() => click(`#box-${car.id}`));
+    } else if (k === "t" || k === "g") {
+      const car = k === "t" ? c1 : c2;
+      if (car) act(() => click(`#def-${car.id}`));
+    } else if (k === "p") act(() => document.getElementById("btn-live-strategy").click());
+  });
+  const pauseKeysEl = document.getElementById("pause-keys");
+  if (pauseKeysEl && window.FMRace) {
+    FMRace.KEYS.forEach(({ keys, text }) => {
+      const li = document.createElement("li");
+      const kb = document.createElement("kbd");
+      kb.textContent = keys;
+      const sp = document.createElement("span");
+      sp.textContent = text;
+      li.append(kb, sp);
+      pauseKeysEl.appendChild(li);
+    });
   }
 
   function updateTimingUI() {
@@ -3911,6 +4516,15 @@
       }
       const posStr = String(idx + 1);
       if (ref.pos.textContent !== posStr) ref.pos.textContent = posStr;
+      const gained = (c.gridPos || idx + 1) - (idx + 1);
+      const dTxt = gained > 0 ? `▲${gained}` : gained < 0 ? `▼${-gained}` : "";
+      if (ref.delta.textContent !== dTxt) ref.delta.textContent = dTxt;
+      ref.delta.className = "t-delta " + (gained > 0 ? "up" : gained < 0 ? "down" : "");
+      const fx = fxOf(c);
+      const tagTxt = fx === 3 ? "ACEITE" : fx === 2 ? "LENTO" : c.defendLeft > 0 ? "DEF" : c.fiaTimePenalty > 0 ? `+${Math.round(c.fiaTimePenalty)}s` : "";
+      if (ref.tag.textContent !== tagTxt) ref.tag.textContent = tagTxt;
+      const tagCls = "t-tag" + (tagTxt ? "" : " hidden") + (fx === 3 ? " tg-oil" : fx === 2 ? " tg-limp" : c.defendLeft > 0 ? " tg-def" : " tg-pen");
+      if (ref.tag.className !== tagCls) ref.tag.className = tagCls;
       const drsCls = c.drsActive ? "pill-drs" : "pill-drs hidden";
       if (ref.drsPill.className !== drsCls) ref.drsPill.className = drsCls;
       const flCls = isFL ? "pill-fl" : "pill-fl hidden";
@@ -3931,6 +4545,7 @@
       }
     }
     updateDriverCards();
+    renderDecision();
   }
 
   function showResultsModal(sorted) {
@@ -4122,6 +4737,10 @@
       </tr>
     `).join("");
 
+    if (!pauseModal.classList.contains("hidden")) {
+      standingsFromPause = true;
+      pauseModal.classList.add("hidden");
+    }
     standingsModal.classList.remove("hidden");
   }
 
@@ -4865,6 +5484,7 @@
         reliability: c.reliability,
         pitSkill: c.pitSkill,
         strategyIQ: c.strategyIQ,
+        wearMult: c.wearMult,
         riskAppetite: c.riskAppetite,
         driverIdx: c.driverIdx,
         code: c.code,
@@ -4914,7 +5534,7 @@
       phase: state.phase,
       lightsStep: state.lightsStep || 0,
       paused: !!(state.paused || speedMult === 0),
-      speedMult,
+      speedMult: simSpeed(),
       weather: +(state.weather || 0).toFixed(3),
       trackRubber: Math.round(state.trackRubber || 0),
       safetyCar: !!state.safetyCar,
@@ -4923,6 +5543,12 @@
       redFlag: !!state.redFlag,
       fastestLap: serializeFastestLap(state.fastestLap),
       guestT34Ammo: ammoOf("guest"),
+      gdec: FMRace.sanitizeDecision(state.dec.guest),
+      gOil: state.oilUsed[mpSession.mpMode === "coop" ? selectedTeamId : mpSession.guestTeamId] ? 0 : 1,
+      oilN: Math.min(14, state.oil.length),
+      tail: !!state.tail,
+      hadRain: !!state.hadRain,
+      used: state.cars.filter((c) => c.isPlayer || c.isRemoteHuman).map((c) => [c.id, [...c.usedCompounds]]),
       cars: state.cars.map((c) => [
         c.id,
         +c.progress.toFixed(5),
@@ -4945,6 +5571,10 @@
         +(c.lettingPassTimer || 0).toFixed(1),
         +(c._lastLapSpeed || 0).toFixed(6),
         Math.round(c.tireHeat ?? HEAT_START),
+        +(c.defendLeft || 0).toFixed(2),
+        +(c.defendCd || 0).toFixed(2),
+        carFx(c),
+        Math.round(c.fiaTimePenalty || 0),
       ]),
     });
   }
@@ -5108,6 +5738,8 @@
           orderCooldown: 0,
           complainCooldown: 0,
           _netSpeed: ci._lastLapSpeed || 0,
+          ...newCarFields(),
+          wearMult: Math.min(2, Math.max(0.3, Number(ci.wearMult) || 1)),
         };
       });
 
@@ -5151,6 +5783,7 @@
         _netSpeedMult: 1,
         explosions2D: [],
         log: { events: [], lapSnapshots: [] },
+        ...newStateFields(),
       };
       if (isResync) {
         fmLog("rebase", "resync");
@@ -5228,6 +5861,15 @@
       state.paused = !!msg.paused;
       state._netSpeedMult = msg.speedMult ?? 1;
       if (typeof msg.guestT34Ammo === "number") mpSession.guestT34Ammo = msg.guestT34Ammo;
+      state.dec = { host: null, guest: msg.gdec || null };
+      state.gOil = msg.gOil === 0 ? 0 : 1;
+      state.oilN = msg.oilN || 0;
+      state.tail = !!msg.tail;
+      state.hadRain = !!msg.hadRain;
+      (msg.used || []).forEach(([id, tires]) => {
+        const car = state.cars.find((c) => c.id === id);
+        if (car) car.usedCompounds = new Set(tires);
+      });
 
       const hostEffSpeed = state.paused ? 0 : state._netSpeedMult;
       document.querySelectorAll("#speed-controls button").forEach((b) => {
@@ -5288,6 +5930,7 @@
           id, progress, lateral, lap, tire, tireLife, ers, pitState, pitTimer,
           pitCount, drsActive, dnf, dnfReason, paceMode, ersMode, nextTire,
           pitQueued, holdPosition, lettingPassTimer, lastLapSpeed, tireHeat,
+          defendLeft, defendCd, fxCode, fiaPen,
         ] = tuple;
         const c = state.cars.find((x) => x.id === id);
         if (!c) return;
@@ -5316,6 +5959,10 @@
         c.dnfReason = dnfReason || "";
         c.lettingPassTimer = lettingPassTimer || 0;
         c._netSpeed = lastLapSpeed || 0;
+        c.defendLeft = defendLeft || 0;
+        c.defendCd = defendCd || 0;
+        c.fx = fxCode | 0;
+        c.fiaTimePenalty = fiaPen || 0;
 
         if (!c.isPlayer || !c._optimisticUntil || nowMs > c._optimisticUntil) {
           c.paceMode = paceMode;
@@ -5343,7 +5990,7 @@
       }
     } else if (msg.type === "PLAYER_CMD" && mpSession.role === "host" && state) {
       const targetCar = state.cars.find((x) => x.id === msg.carId);
-      const known = ["pace", "ers", "nextTire", "box", "hold", "order", "t34", "rfTire"].includes(msg.cmd);
+      const known = ["pace", "ers", "nextTire", "box", "hold", "order", "t34", "rfTire", "defend", "oil", "dec"].includes(msg.cmd);
       if (targetCar && isRemoteHumanCar(targetCar) && known) {
         logCmd(targetCar, msg.cmd, msg.val, "guest_remote");
         applyPlayerCommand(targetCar, msg.cmd, msg.val);
@@ -5664,10 +6311,10 @@
   }
 
   // ===== RACE CHECKPOINT (stored in the career save, so a reload resumes the GP) =====
-  const CKPT_STATE_NUM = ["raceTime", "weather", "trackRubber", "scTimer", "scTotalDuration", "lastNeutralEndTime", "lastLoggedLap"];
-  const CKPT_STATE_BOOL = ["hadRain", "safetyCar", "vsc", "scUnlapped", "scUsed", "vscUsed", "redFlag", "redFlagUsed"];
-  const CKPT_NUM = ["gridPos", "qualiScore", "progress", "lap", "lapStartTime", "lastLapTime", "bestLapTime", "tireLife", "tireHeat", "ers", "pitTimer", "pitStopDuration", "pitCount", "lateral", "targetLateral", "finishTime", "lettingPassTimer", "orderCooldown", "complainCooldown", "aiPitLap", "lastAiDecisionLap", "fiaTimePenalty", "aiT34Ammo", "morale", "pitEnterTime", "pitEnterPos", "pitEnterGap", "_lastLapSpeed", "_qualyTime", "_qS1", "_qS2", "_qS3", "_qRevealTick"];
-  const CKPT_BOOL = ["pitQueued", "wasPitOutLap", "doubleStacked", "pitBotched", "finished", "dnf", "dsq", "punctured", "warnedTire", "holdPosition"];
+  const CKPT_STATE_NUM = ["raceTime", "weather", "trackRubber", "scTimer", "scTotalDuration", "lastNeutralEndTime", "lastLoggedLap", "tailT"];
+  const CKPT_STATE_BOOL = ["hadRain", "safetyCar", "vsc", "scUnlapped", "scUsed", "vscUsed", "redFlag", "redFlagUsed", "tail"];
+  const CKPT_NUM = ["gridPos", "qualiScore", "progress", "lap", "lapStartTime", "lastLapTime", "bestLapTime", "tireLife", "tireHeat", "ers", "pitTimer", "pitStopDuration", "pitCount", "lateral", "targetLateral", "finishTime", "lettingPassTimer", "orderCooldown", "complainCooldown", "aiPitLap", "lastAiDecisionLap", "fiaTimePenalty", "aiT34Ammo", "morale", "pitEnterTime", "pitEnterPos", "pitEnterGap", "_lastLapSpeed", "_qualyTime", "_qS1", "_qS2", "_qS3", "_qRevealTick", "defendLeft", "defendCd", "slipLeft", "easeLeft", "limpLeft", "stuckT"];
+  const CKPT_BOOL = ["pitQueued", "wasPitOutLap", "doubleStacked", "pitBotched", "finished", "dnf", "dsq", "punctured", "warnedTire", "holdPosition", "evEng", "evLim"];
   const CKPT_PHASES = ["LIGHTS", "QUALY", "RACING", "RED_FLAG"];
   const CKPT_PACE = ["normal", "push", "save"];
   const CKPT_ERS = ["attack", "harvest", "neutral"];
@@ -5698,6 +6345,7 @@
       o.used = Array.from(c.usedCompounds || []);
       ["_qCls1", "_qCls2", "_qCls3"].forEach((k) => { if (c[k]) o[k] = c[k]; });
       if (c.isPlayer && c.plan) o.plan = c.plan;
+      o.asked = (c.asked || []).slice(-40);
       return o;
     });
     return {
@@ -5714,6 +6362,11 @@
       },
       weatherPlan: state.weatherPlan,
       ammo: { ...state.ammo },
+      dec: { host: state.dec.host ? FMRace.sanitizeDecision(state.dec.host) : null },
+      decSeq: state.decSeq,
+      decGap: { ...state.decGap },
+      oilUsed: Object.keys(state.oilUsed).filter((id) => state.cars.some((c) => c.teamId === id)),
+      oil: state.oil.map((o) => ({ ...o, hit: [...o.hit] })),
       cars,
     };
   }
@@ -5802,7 +6455,17 @@
       if (typeof o.dnfReason === "string" && core) c.dnfReason = core.cleanText(o.dnfReason, 60);
       ["_qCls1", "_qCls2", "_qCls3"].forEach((k) => { if (CKPT_QCLS.includes(o[k])) c[k] = o[k]; });
       if (c.isPlayer && o.plan && core) c.plan = core.sanitizePlans([o.plan, null], cir.totalLaps, !!(state.weatherPlan && state.weatherPlan.startsWet))[0];
+      if (Array.isArray(o.asked)) c.asked = o.asked.filter((k) => typeof k === "string" && /^[A-Za-z0-9:_]{1,24}$/.test(k)).slice(0, 40);
     });
+    const dh = ckpt.dec && ckpt.dec.host ? FMRace.sanitizeDecision(ckpt.dec.host) : null;
+    if (dh && state.cars.some((c) => c.id === dh.carId && c.isPlayer)) state.dec.host = dh;
+    if (Number.isInteger(ckpt.decSeq) && ckpt.decSeq >= 0) state.decSeq = ckpt.decSeq;
+    ["host", "guest"].forEach((side) => {
+      const v = ckpt.decGap && ckpt.decGap[side];
+      if (typeof v === "number" && Number.isFinite(v) && v >= 0) state.decGap[side] = Math.min(60, v);
+    });
+    if (Array.isArray(ckpt.oilUsed)) ckpt.oilUsed.forEach((id) => { if (typeof id === "string" && state.cars.some((c) => c.teamId === id)) state.oilUsed[id] = true; });
+    state.oil = FMRace.sanitizeOil(ckpt.oil);
     // Cars missing from the checkpoint keep their rebuilt values and go last
     state.cars.forEach((c) => { if (!ordered.includes(c)) ordered.push(c); });
     state.cars = ordered;
@@ -6251,7 +6914,7 @@
         updateTimingUI();
       }
     }
-    fmLog("tick", fmTickView(effSpeed, isGuest));
+    fmLog("tick", fmTickView(isGuest ? effSpeed : simSpeed(), isGuest));
     if (state && state._ckptDirty) {
       state._ckptDirty = false;
       saveRaceCheckpoint();
@@ -6282,7 +6945,7 @@
         stepSimulation(0.1);
         lastTs = 0;
         sendStateSnap();
-        fmLog("tick", fmTickView(speedMult, false));
+        fmLog("tick", fmTickView(simSpeed(), false));
       } else if (state.phase === "LIGHTS" || state.phase === "RED_FLAG") {
         sendStateSnap();
       }

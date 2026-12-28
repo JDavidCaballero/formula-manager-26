@@ -45,6 +45,7 @@
     { id: "crazyRain", icon: "🌧️", name: "Lluvia loca", desc: "Lloverá seguro, pero nadie sabe cuándo." },
     { id: "equalCars", icon: "⚖️", name: "Autos iguales", desc: "Todos los equipos tienen el mismo coche base." },
     { id: "mechChaos", icon: "💥", name: "Caos mecánico", desc: "Las averías son cuatro veces más frecuentes." },
+    { id: "oil", icon: "🛢️", name: "Mancha de aceite", desc: "Una por equipo y carrera: los que pasen por ella pueden patinar, tú también." },
     { id: "doubleFinale", icon: "✨", name: "Final con puntos dobles", desc: "El último GP puntúa doble.", careerOnly: true },
   ];
 
