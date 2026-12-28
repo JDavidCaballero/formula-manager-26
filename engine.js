@@ -1858,6 +1858,7 @@
   // ===== INITIALIZE RACE (22 / 24 / 26 CARS) =====
   function initRace(startWithQualy = false, ckpt = null) {
     raceBoldness = {};
+    if (window.FMMobile) FMMobile.resetView();
     const cir = currentCircuit;
     const pTeam = TEAMS.find((t) => t.id === selectedTeamId) || TEAMS[0];
     const localTeam = getLocalTeam();
@@ -3012,12 +3013,14 @@
         if (!state || state.phase !== "RACING" || c.dnf || c.finished) return;
         if (!c.retireQ && retBtn.dataset.armed !== "1") {
           retBtn.dataset.armed = "1";
+          retBtn.dataset.armedAt = String(performance.now());
           retBtn.classList.add("is-armed");
           retBtn.textContent = "¿Seguro?";
           clearTimeout(armTimer);
           armTimer = setTimeout(() => { delete retBtn.dataset.armed; retBtn.classList.remove("is-armed"); retBtn.textContent = c.retireQ ? "Cancelar" : "Retirar"; }, 3000);
           return;
         }
+        if (!c.retireQ && performance.now() - Number(retBtn.dataset.armedAt || 0) < 500) return;
         clearTimeout(armTimer);
         delete retBtn.dataset.armed;
         retBtn.classList.remove("is-armed");

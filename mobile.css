@@ -786,3 +786,13 @@ html.mob-l .lb-footer .wiz-footer-left { flex: 0 1 auto; }
 html.mob-l .lb-duel-in { flex-wrap: nowrap; }
 html.mob-l .lb-duel-in > .lb-react-bar { flex: 0 0 auto; order: 0; }
 html.mob .lb-footer { padding-bottom: calc(6px + env(safe-area-inset-bottom)); }
+
+/* Tall landscape (tablets): both driver cards, one under the other */
+html.mob.mob-tall[data-mpane="d1"] .driver-cards { display: flex; flex-direction: column; overflow: auto; }
+html.mob.mob-tall[data-mpane="d1"] .driver-cards > .d-card:nth-child(n+2) { display: flex; }
+html.mob body:has(#btn-factory-top.hidden) #pause-modal #mob-pause-factory { display: none !important; }
+#mob-toast { display: none; }
+html.mob #mob-toast.is-on { display: block; position: fixed; left: 50%; top: calc(env(safe-area-inset-top) + 76px); transform: translateX(-50%); z-index: 3000; max-width: min(92vw, 420px); padding: 8px 12px; border-radius: 8px; background: #141a27; border: 1px solid #4f6082; color: #fff; font-size: 13px; pointer-events: none; }
+html.mob #mob-toast.is-warn { border-color: #ffb020; }
+#mob-zoom-reset { display: none; }
+html.mob #mob-zoom-reset:not(.hidden) { display: block; position: absolute; right: 8px; bottom: 8px; z-index: 30; min-width: 44px; min-height: 40px; border-radius: 8px; background: #141a27; border: 1px solid #4f6082; color: #fff; }

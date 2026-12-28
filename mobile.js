@@ -4,7 +4,7 @@
   "use strict";
 
   const mq = window.matchMedia(
-    "(max-width: 1024px), (max-height: 540px), (pointer: coarse) and (max-width: 1400px)"
+    "(max-width: 760px), (pointer: coarse) and (max-width: 1400px), (pointer: coarse) and (max-height: 540px)"
   );
   const standaloneMq = window.matchMedia("(display-mode: standalone), (display-mode: fullscreen)");
   const root = document.documentElement;
@@ -43,6 +43,7 @@
     root.classList.toggle("mob-p", on && vert);
     root.classList.toggle("mob-l", on && !vert);
     root.classList.toggle("mob-wide", on && vert && innerWidth >= 700);
+    root.classList.toggle("mob-tall", on && !vert && innerHeight >= 640);
     const canvas = document.getElementById("track-canvas");
     if (canvas) canvas.style.touchAction = on ? "none" : "";
 
@@ -53,7 +54,7 @@
     const cur = root.dataset.mpane;
     if (!cur) root.dataset.mpane = vert || innerWidth >= 740 ? "d1" : "none";
     else if (vert && cur === "none") root.dataset.mpane = "d1";
-    if (root.classList.contains("mob-wide") && root.dataset.mpane === "d2") root.dataset.mpane = "d1";
+    if ((root.classList.contains("mob-wide") || root.classList.contains("mob-tall")) && root.dataset.mpane === "d2") root.dataset.mpane = "d1";
     refreshPaneButtons();
   }
 
@@ -73,7 +74,9 @@
       document.querySelector('#mob-tabs [data-pane="d2"]'),
     ];
     // Tablet: one tab opens both cards
-    if (root.classList.contains("mob-wide") && list.length) {
+    if ((root.classList.contains("mob-wide") || root.classList.contains("mob-tall")) && list.length) {
+      if (btns[0]) btns[0].classList.toggle("is-alert", list.some((c) => c.alert));
+      if (btns[1]) btns[1].classList.add("hidden");
       const b = btns[0] && btns[0].querySelector("b");
       const small = btns[0] && btns[0].querySelector("small");
       const names = list.map((c) => `${c.code} ${c.pos}`).join(" · ");
@@ -146,6 +149,8 @@
     view2d.x = 0;
     view2d.y = 0;
     view2d.q = 1;
+    const one = $("#mob-zoom-reset");
+    if (one) one.classList.add("hidden");
   }
 
   function initGestures() {
@@ -248,7 +253,65 @@
     } catch (_) { /* silent: fullscreen is optional */ }
   }
 
+  let toastTimer = null;
+  function toast(text, warn) {
+    let el = $("#mob-toast");
+    if (!el) {
+      el = document.createElement("div");
+      el.id = "mob-toast";
+      el.setAttribute("role", "status");
+      document.body.appendChild(el);
+    }
+    el.textContent = text;
+    el.className = "is-on" + (warn ? " is-warn" : "");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { el.className = ""; }, 3500);
+  }
+
+  function initNotices() {
+    const feed = $("#radio-feed");
+    const tab = document.querySelector('#mob-tabs [data-pane="radio"]');
+    if (feed) {
+      new MutationObserver((muts) => {
+        if (!on || root.dataset.mpane === "radio") return;
+        muts.forEach((m) => m.addedNodes.forEach((n) => {
+          if (tab) tab.classList.add("is-alert");
+          if (n.classList && n.classList.contains("warn")) toast(n.textContent.replace(/^V\d+/, ""), true);
+        }));
+      }).observe(feed, { childList: true });
+    }
+    if (tab) tab.addEventListener("click", () => tab.classList.remove("is-alert"));
+
+    // Touch screens have no hover: a tap shows the text of traits and engine parts
+    let start = null;
+    document.addEventListener("touchstart", (e) => {
+      const t = e.touches[0];
+      start = { x: t.clientX, y: t.clientY };
+    }, { passive: true });
+    document.addEventListener("touchend", (e) => {
+      const t = e.changedTouches[0];
+      if (!on || !start || Math.hypot(t.clientX - start.x, t.clientY - start.y) > 12) return;
+      const hit = document.elementFromPoint(t.clientX, t.clientY);
+      const tip = hit && hit.closest && hit.closest(".trait-pill, .mx-parts [title]");
+      if (tip) toast(tip.dataset.tip || tip.title, false);
+    }, { passive: true });
+
+    const panel = document.querySelector(".track-panel");
+    const canvas = $("#track-canvas");
+    if (panel && canvas) {
+      const one = document.createElement("button");
+      one.type = "button";
+      one.id = "mob-zoom-reset";
+      one.textContent = "1:1";
+      one.className = "hidden";
+      one.addEventListener("click", resetView);
+      panel.appendChild(one);
+      canvas.addEventListener("pointerup", () => one.classList.toggle("hidden", !(view2d.z > 1)));
+    }
+  }
+
   function init() {
+    initNotices();
     // Pane tabs
     document.querySelectorAll("#mob-tabs [data-pane]").forEach((b) => {
       b.addEventListener("click", () => setPane(b.dataset.pane));
@@ -308,6 +371,8 @@
         const resume = b.closest("#pause-modal") && $("#btn-pause-resume");
         if (resume) resume.click();
         target.click();
+        const online = window.FMNet2P && FMNet2P.getState().connected;
+        if (b.dataset.mobClick === "btn-mp-top" && !online) clickSpeed(0);
       });
     });
 
@@ -323,6 +388,11 @@
   }
 
   function onViewportChange() {
+    const el = document.activeElement;
+    if (on && el && el.matches && el.matches("input:not([type=range]):not([type=checkbox]), textarea") && innerWidth === lastW) {
+      el.scrollIntoView({ block: "center" });
+      return;
+    }
     apply();
     if (innerWidth !== lastW || innerHeight !== lastH) {
       lastW = innerWidth;
@@ -346,6 +416,7 @@
     get on() { return on; },
     view2d,
     setPane,
+    resetView,
     sync,
     dpr,
   };
