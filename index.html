@@ -11,7 +11,7 @@
   <link rel="icon" type="image/svg+xml" href="icon.svg" />
   <meta name="theme-color" content="#0b0e15" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
-  <link rel="stylesheet" href="style.css?v=5" />
+  <link rel="stylesheet" href="style.css?v=6" />
 </head>
 <body>
   <!-- TOP BROADCAST BAR -->
@@ -338,6 +338,47 @@
     </div>
   </div>
 
+  <!-- 2-PLAYER LOBBY (Sala, Circuito, Escudería, Estrategia, Largada). Opaque overlay above #setup-modal -->
+  <div class="modal-backdrop wizard-backdrop lobby-backdrop hidden" id="lobby-modal">
+    <div class="wizard-shell lb-shell" role="dialog" aria-modal="true" aria-labelledby="lb-room-title">
+      <header class="wiz-header lb-header">
+        <div class="wiz-brand">
+          <span class="brand">FM<span>26</span></span>
+        </div>
+        <nav class="wiz-stepper lb-stepper" aria-label="Progreso de la sala">
+          <span class="wiz-step-ind lb-step" data-lbstep="1"><span class="ws-num">01</span><span class="ws-label">Sala</span></span>
+          <span class="wiz-step-line"><i></i></span>
+          <span class="wiz-step-ind lb-step" data-lbstep="2"><span class="ws-num">02</span><span class="ws-label">Circuito</span></span>
+          <span class="wiz-step-line"><i></i></span>
+          <span class="wiz-step-ind lb-step" data-lbstep="3"><span class="ws-num">03</span><span class="ws-label">Equipos</span></span>
+          <span class="wiz-step-line"><i></i></span>
+          <span class="wiz-step-ind lb-step" data-lbstep="4"><span class="ws-num">04</span><span class="ws-label">Estrategia</span></span>
+          <span class="wiz-step-line"><i></i></span>
+          <span class="wiz-step-ind lb-step" data-lbstep="5"><span class="ws-num">05</span><span class="ws-label">Largada</span></span>
+        </nav>
+        <div class="wiz-meta-right lb-meta">
+          <span class="lb-conn is-off" id="lb-conn" role="status" aria-live="polite">⚪ Sin conexión</span>
+          <span class="lb-code" id="lb-code" hidden></span>
+        </div>
+      </header>
+      <div class="lb-duel" id="lb-duel"></div>
+      <main class="wiz-stage lb-stage" id="lb-stage"></main>
+      <footer class="wiz-footer lb-footer">
+        <div class="wiz-footer-left">
+          <button type="button" class="btn-ghost lb-leave" id="btn-mp-disconnect">🚪 Salir de la sala</button>
+          <button type="button" class="btn-primary" id="lb-race-return" hidden>▶ Volver a la carrera</button>
+        </div>
+        <div class="wiz-footer-center lb-hint" id="lb-hint" aria-live="polite"></div>
+        <div class="wiz-footer-right">
+          <button type="button" class="btn-wiz-back" id="lb-back" hidden>← Atrás</button>
+          <button type="button" class="btn-wiz-next" id="lb-confirm-circuit" hidden>Confirmar circuito →</button>
+          <button type="button" class="btn-primary lb-primary" id="lb-ready" hidden>✅ Confirmar</button>
+        </div>
+      </footer>
+      <div class="lb-float-layer" id="lb-float" aria-hidden="true"></div>
+    </div>
+  </div>
+
   <!-- POST-RACE RESULTS MODAL -->
   <div class="modal-backdrop hidden" id="results-modal">
     <div class="modal modal-results">
@@ -375,6 +416,8 @@
         <button class="btn-ghost" id="btn-export-log-end">📋 Descargar Log (.json)</button>
         <button class="btn-ghost hidden" id="btn-view-champ-end">🏆 Ver Campeonato</button>
         <button class="btn-ghost hidden" id="btn-factory-end">🏭 Fábrica e I+D</button>
+        <span class="lb-results-note hidden" id="results-mp-note"></span>
+        <button class="btn-ghost hidden" id="btn-lobby-change">🗺️ Cambiar circuito</button>
         <button class="btn-primary" id="btn-next-race">🔁 Correr otra vez / Cambiar equipo</button>
       </div>
     </div>
@@ -586,70 +629,18 @@
     </div>
   </div>
 
-  <!-- 2-PLAYER ONLINE P2P MULTIPLAYER LOBBY MODAL (MAC <-> WINDOWS WEBRTC) -->
-  <div class="modal-backdrop hidden" id="mp-modal">
-    <div class="modal modal-mp">
-      <div class="modal-header" style="display:flex;justify-content:space-between;align-items:center;gap:12px">
-        <div>
-          <div class="brand-inline">🌐 MULTIJUGADOR ONLINE 2J (MAC ↔ WINDOWS · WEBRTC P2P)</div>
-          <h2 id="mp-title">Sala Online de 2 Jugadores</h2>
-        </div>
-        <span class="wiz-radar-badge" id="mp-conn-badge">OFFLINE</span>
-      </div>
-      <div class="mp-body">
-        <div class="mp-mode-bar">
-          <span class="bcb-label">🎮 MODO DE SALA 2J:</span>
-          <div class="bcb-pills" id="mp-role-mode">
-            <button type="button" class="bcb-pill active" data-mpmode="rivals">⚔️ Escuderías Rivales (Equipo vs Equipo / 2 My Teams)</button>
-            <button type="button" class="bcb-pill" data-mpmode="coop">🤝 Muro Cooperativo (Piloto 1 y Piloto 2 mismo equipo)</button>
-          </div>
-        </div>
+  <div class="lb-toast" id="lb-toast" role="status" aria-live="polite"></div>
 
-        <div class="mp-cols">
-          <div class="fac-section mp-card">
-            <div class="fac-sec-title">📡 1. Crear Sala (Anfitrión / Host)</div>
-            <p class="fc-sub">Crea una sala y pásale el código corto a tu amigo en Windows (o Mac).</p>
-            <button type="button" class="btn-primary" id="btn-mp-host">📡 Crear Sala Online</button>
-            <div class="mp-code-row">
-              <div class="mp-code-box" id="mp-host-code">------</div>
-              <button type="button" class="btn-ghost" id="btn-mp-copy">📋 Copiar</button>
-            </div>
-          </div>
-
-          <div class="fac-section mp-card">
-            <div class="fac-sec-title">🔗 2. Unirse a Sala (Amigo en Windows / Invitado)</div>
-            <p class="fc-sub">Escribe el código de 4 caracteres de la sala del Anfitrión (ej. FM-48K2).</p>
-            <div class="mp-join-row">
-              <input type="text" id="mp-join-input" class="mt-input mp-code-input" maxlength="10" placeholder="FM-XXXX" />
-              <button type="button" class="btn-primary" id="btn-mp-join">🔗 Conectar</button>
-            </div>
-            <div class="mp-guest-team-wrap hidden" id="mp-guest-team-wrap">
-              <label class="fc-sub" for="mp-guest-team-select">Tu Escudería como Invitado:</label>
-              <div style="display:flex;gap:6px;flex-wrap:wrap">
-                <select id="mp-guest-team-select" class="mt-input" style="flex:1"></select>
-                <button type="button" class="btn-myteam-open" id="btn-mp-guest-myteam">✨ Usar Mi My Team</button>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div class="mp-log" id="mp-log">💡 Red híbrida WebRTC P2P + Relay WSS anti-CGNAT: funciona directo entre macOS y Windows sin abrir puertos.</div>
-      </div>
-      <div class="modal-footer" style="justify-content:space-between">
-        <button type="button" class="btn-danger hidden" id="btn-mp-disconnect">🔌 Desconectar Sala</button>
-        <button type="button" class="btn-primary" id="btn-mp-close" style="margin-left:auto">✓ Volver al Juego</button>
-      </div>
-    </div>
-  </div>
-
-  <script src="logger.js?v=5"></script>
+  <script src="logger.js?v=6"></script>
   <script src="vendor/three.min.js"></script>
   <script src="vendor/peerjs.min.js"></script>
-  <script src="data.js?v=5"></script>
-  <script src="audio.js?v=5"></script>
-  <script src="planner.js?v=5"></script>
-  <script src="view3d.js?v=5"></script>
-  <script src="net2p.js?v=5"></script>
-  <script src="engine.js?v=5"></script>
+  <script src="data.js?v=6"></script>
+  <script src="audio.js?v=6"></script>
+  <script src="planner.js?v=6"></script>
+  <script src="view3d.js?v=6"></script>
+  <script src="net2p.js?v=6"></script>
+  <script src="lobby-core.js?v=6"></script>
+  <script src="lobby-ui.js?v=6"></script>
+  <script src="engine.js?v=6"></script>
 </body>
 </html>

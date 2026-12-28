@@ -44,6 +44,8 @@
   let conn = null;
   let rtcReady = false;
   let lastRtcRxAt = 0;
+  let lastHealAt = 0; // last RTC self-heal attempt (also the join grace period)
+  let redialCount = 0; // RTC_REDIAL is logged for the first 10 redials of a room
 
   let ws = null;
   let wsReady = false;
@@ -120,6 +122,13 @@
     try {
       if (wsAttempts <= 12 || wsAttempts % 20 === 0) netLog(kind, data);
     } catch (_) {}
+  }
+
+  // pingMs comes from P2P replies while the direct channel is alive, otherwise from any reply.
+  function updatePing(echoT, now, via) {
+    if (!echoT) return;
+    const rtcAlive = rtcReady && now - lastRtcRxAt < 4500;
+    if (via === "P2P" || !rtcAlive) state.pingMs = Math.max(1, now - echoT);
   }
 
   function emitRoomCodeOnce() {
@@ -472,13 +481,13 @@
           });
         }
       } else if (raw.sys === "HELLO_ACK") {
-        if (raw.echoT) state.pingMs = Math.max(1, now - raw.echoT);
+        updatePing(raw.echoT, now, via);
         promoteConnected(via);
       } else if (raw.sys === "PING") {
         sendSysPacket("PONG", { echoT: raw.t || now });
         promoteConnected(via);
       } else if (raw.sys === "PONG") {
-        if (raw.echoT) state.pingMs = Math.max(1, now - raw.echoT);
+        updatePing(raw.echoT, now, via);
         // Prefer P2P badge whenever direct WebRTC is alive
         const rtcAlive = rtcReady && now - lastRtcRxAt < 4500;
         promoteConnected(rtcAlive ? "P2P" : via);
@@ -508,6 +517,7 @@
     heartbeatTimer = setInterval(() => {
       if (!state.active) return;
       const now = Date.now();
+      selfHealRtc(now);
       if (!state.connected) {
         sendSysPacket("HELLO");
       } else {
@@ -524,7 +534,152 @@
   }
 
   // ===== PEERJS WEBRTC TRANSPORT =====
+  function noteRedial(kind) {
+    redialCount++;
+    if (redialCount <= 10) netLog("RTC_REDIAL", {});
+    lastHealAt = Date.now();
+    return kind;
+  }
+
+  function dropConn() {
+    const old = conn;
+    conn = null;
+    rtcReady = false;
+    if (old) {
+      try {
+        old.close();
+      } catch (_) {}
+    }
+  }
+
+  // Checked from the heartbeat loop, at most every 6-15 s while a room is active.
+  function selfHealRtc(now) {
+    if (!state.active || state.role === "none") return;
+    // Leave slow ICE negotiations time to finish while the relay already carries the room
+    if (now - lastHealAt < (state.connected ? 15000 : 6000)) return;
+
+    if (state.role === "host") {
+      if (!peer || peer.destroyed) {
+        noteRedial("host-recreate");
+        createHostPeer();
+      } else if (peer.disconnected) {
+        noteRedial("host-reconnect");
+        try {
+          peer.reconnect();
+        } catch (_) {}
+      }
+      return;
+    }
+
+    // Guest
+    const silent = lastRtcRxAt > 0 && now - lastRtcRxAt > 10000;
+    if (conn && conn.open && !silent) return;
+    if (!peer || peer.destroyed) {
+      noteRedial("guest-recreate");
+      createGuestPeer();
+    } else if (peer.disconnected) {
+      noteRedial("guest-reconnect");
+      try {
+        peer.reconnect();
+      } catch (_) {}
+    } else {
+      noteRedial("guest-connect");
+      connectGuestConn();
+    }
+  }
+
+  function createHostPeer() {
+    const hasPeer = typeof window !== "undefined" && typeof window.Peer === "function";
+    if (!hasPeer || !state.active || state.role !== "host") return;
+    const peerId = "fm26-p2p-" + cleanRoomCode;
+    if (peer) {
+      try {
+        peer.destroy();
+      } catch (_) {}
+    }
+    let p;
+    try {
+      p = new window.Peer(peerId, ICE_OPTS);
+    } catch (_) {
+      return;
+    }
+    peer = p;
+    p.on("open", () => {
+      netLog("RTC_SIGNALING_READY", { role: state.role });
+      emitRoomCodeOnce();
+    });
+    p.on("connection", (incoming) => {
+      if (p !== peer) return;
+      netLog("RTC_INCOMING", {});
+      if (conn && conn !== incoming) {
+        try {
+          conn.close();
+        } catch (_) {}
+      }
+      conn = incoming;
+      bindConnEvents(conn);
+    });
+    p.on("error", (err) => {
+      netLog("PEER_ERROR", { type: err && err.type });
+      if (err && err.type === "unavailable-id" && state.active) {
+        // Same id still held elsewhere: drop this peer, the heartbeat recreates it.
+        try {
+          p.destroy();
+        } catch (_) {}
+      }
+      if (!wsReady && !state.connected) {
+        emit({
+          type: "error",
+          message:
+            ((err && (err.message || err.type)) || "Aviso PeerJS") + " (usando Relay WSS de respaldo)",
+        });
+      }
+    });
+  }
+
+  function connectGuestConn() {
+    if (!peer || peer.destroyed || !state.active) return;
+    const targetPeerId = "fm26-p2p-" + cleanRoomCode;
+    dropConn();
+    try {
+      const c = peer.connect(targetPeerId, { reliable: true, serialization: "json" });
+      if (c) {
+        conn = c;
+        bindConnEvents(c);
+      }
+    } catch (_) {}
+  }
+
+  function createGuestPeer() {
+    const hasPeer = typeof window !== "undefined" && typeof window.Peer === "function";
+    if (!hasPeer || !state.active || state.role !== "guest") return;
+    let p;
+    try {
+      p = new window.Peer(undefined, ICE_OPTS);
+    } catch (_) {
+      return;
+    }
+    peer = p;
+    p.on("open", () => {
+      if (!state.active || p !== peer) return;
+      netLog("RTC_SIGNALING_READY", { role: state.role });
+      connectGuestConn();
+    });
+    p.on("error", (err) => {
+      netLog("PEER_ERROR", { type: err && err.type });
+      if (!wsReady && !state.connected) {
+        emit({
+          type: "error",
+          message:
+            ((err && (err.message || err.type)) || "Aviso PeerJS") + " (conectando vía Relay WSS...)",
+        });
+      }
+    });
+  }
+
   function cleanupAll() {
+    lastHealAt = Date.now();
+    redialCount = 0;
     if (heartbeatTimer) {
       clearInterval(heartbeatTimer);
       heartbeatTimer = null;
@@ -605,10 +760,11 @@
   }
 
   function getState() {
-    return { ...state };
+    const lastRx = Math.max(lastRtcRxAt, lastWsRxAt);
+    return { ...state, lastRxAgoMs: lastRx > 0 ? Date.now() - lastRx : null };
   }
 
-  function hostRoom(mpMode, onEvent) {
+  function hostRoom(mpMode, onEvent, opts) {
     eventCb = typeof onEvent === "function" ? onEvent : null;
     const hasPeer = typeof window !== "undefined" && typeof window.Peer === "function";
     const hasWs = typeof window !== "undefined" && typeof window.WebSocket === "function";
@@ -619,9 +775,10 @@
 
     cleanupAll();
     state.mpMode = mpMode === "coop" ? "coop" : "rivals";
-    cleanRoomCode = genCode(4);
+    const reuse = normalizeJoinCode(opts && opts.code);
+    const reusable = reuse.length === 4 && reuse.split("").every((ch) => CODE_CHARS.includes(ch));
+    cleanRoomCode = reusable ? reuse : genCode(4);
     localSid = "H" + genCode(5);
-    const peerId = "fm26-p2p-" + cleanRoomCode;
 
     state.active = true;
     state.role = "host";
@@ -633,36 +790,7 @@
     startWsRelay();
     startHeartbeatLoop();
 
-    if (hasPeer) {
-      try {
-        peer = new window.Peer(peerId, ICE_OPTS);
-        peer.on("open", () => {
-          netLog("RTC_SIGNALING_READY", { role: state.role });
-          emitRoomCodeOnce();
-        });
-        peer.on("connection", (incoming) => {
-          netLog("RTC_INCOMING", {});
-          if (conn && conn !== incoming) {
-            try {
-              conn.close();
-            } catch (_) {}
-          }
-          conn = incoming;
-          bindConnEvents(conn);
-        });
-        peer.on("error", (err) => {
-          netLog("PEER_ERROR", { type: err && err.type });
-          if (!wsReady && !state.connected) {
-            emit({
-              type: "error",
-              message:
-                ((err && (err.message || err.type)) || "Aviso PeerJS") +
-                " (usando Relay WSS de respaldo)",
-            });
-          }
-        });
-      } catch (_) {}
-    }
+    if (hasPeer) createHostPeer();
 
     // Fallback: ensure room code displays within 700ms even if signaling server is slow
     setTimeout(() => {
@@ -690,7 +818,6 @@
     cleanupAll();
     cleanRoomCode = cleanCode;
     localSid = "G" + genCode(5);
-    const targetPeerId = "fm26-p2p-" + cleanCode;
 
     state.active = true;
     state.role = "guest";
@@ -702,33 +829,7 @@
     startWsRelay();
     startHeartbeatLoop();
 
-    if (hasPeer) {
-      try {
-        peer = new window.Peer(undefined, ICE_OPTS);
-        peer.on("open", () => {
-          if (!state.active) return;
-          netLog("RTC_SIGNALING_READY", { role: state.role });
-          try {
-            conn = peer.connect(targetPeerId, {
-              reliable: true,
-              serialization: "json",
-            });
-            if (conn) bindConnEvents(conn);
-          } catch (_) {}
-        });
-        peer.on("error", (err) => {
-          netLog("PEER_ERROR", { type: err && err.type });
-          if (!wsReady && !state.connected) {
-            emit({
-              type: "error",
-              message:
-                ((err && (err.message || err.type)) || "Aviso PeerJS") +
-                " (conectando vía Relay WSS...)",
-            });
-          }
-        });
-      } catch (_) {}
-    }
+    if (hasPeer) createGuestPeer();
 
     return getState();
   }

@@ -5,7 +5,7 @@
 (function () {
   "use strict";
 
-  const APP_VERSION = "v5";
+  const APP_VERSION = "v6";
   const KEY_PREFIX = "fm26_log_v2_";
   const LIM = {
     events: 4000,
@@ -31,7 +31,7 @@
     clockStallMs: 4000,
     loopStallMs: 4000
   };
-  const HIGH_FREQ = { STATE_SNAP: true, RADIO_SYNC: true };
+  const HIGH_FREQ = { STATE_SNAP: true, RADIO_SYNC: true, LOBBY_SNAP: true, LOBBY_GUEST: true };
   const NET_FIELDS = ["carId", "cmd", "val", "phase", "syncEpoch", "ep", "circuitId", "gameMode", "mpMode", "hostTeamId", "guestTeamId"];
   const RESERVED_EV = { n: true, at: true, t: true, lap: true, phase: true, type: true, driver: true };
   const RESERVED_UPD = { session: true, events: true, anomalies: true, lapTimes: true, laps: true, preRaceEvents: true, stats: true, dropped: true, schema: true, schemaVersion: true, summary: true };
@@ -40,7 +40,7 @@
   const SEV_RANK = { error: 0, warn: 1, info: 2 };
   const HELP_SHORT = "Lectura: summary = resumen; events = eventos (n, t = tiempo de carrera en s, lap, phase, type, driver); un dato propio del evento que choque con esos nombres va como data_<nombre>; anomalies = problemas detectados (severity error|warn|info, count = repeticiones, snapshot = estado de la pista en ese momento); lapTimes y laps = tiempos y clasificaciones; stats = red y rendimiento; dropped = registros descartados por límites.";
   const HELP_LINES = [
-    "FMLog v5 - registro de sesiones de FM26",
+    "FMLog v6 - registro de sesiones de FM26",
     "  FMLog.list()                 sesiones guardadas (la más reciente primero)",
     "  FMLog.summary(id?)           resumen en texto",
     "  FMLog.get(id?|'all')         registro completo como objeto",

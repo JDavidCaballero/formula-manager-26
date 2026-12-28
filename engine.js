@@ -7,6 +7,9 @@
     return undefined;
   }
 
+  // HTML escaping for every interpolated name, code, colour or network text
+  const esc = (v) => (window.FMLobbyCore ? FMLobbyCore.escapeHtml(v) : String(v ?? "").replace(/[&<>"']/g, (ch) => "&#" + ch.charCodeAt(0) + ";"));
+
   // ===== SPLINE UTILS =====
   function catmullRom(p0, p1, p2, p3, t) {
     const t2 = t * t, t3 = t2 * t;
@@ -144,6 +147,7 @@
   };
   let remoteHostMyTeamConfig = null;
   let guestMyTeamConfig = null;
+  let guestPlansNet = [null, null]; // guest's pre-race plans (host side), by driverIdx
   let editingGuestMyTeam = false;
 
   const mpSession = {
@@ -933,6 +937,22 @@
       roundPill.classList.add("hidden");
       goToStep(1, 1);
     }
+    if (mpSession.role === "host" && lobby.core && lobby.core.snap()) {
+      const stageNow = lobby.core.snap().stage;
+      if (continueChamp || stageNow === "race" || stageNow === "results") {
+        const calNow = getActiveCalendarCircuits();
+        lobby.core.returnTo(continueChamp ? "strategy" : (lobby.target || "circuit"), {
+          round: champ ? { n: champ.roundIdx + 1, total: calNow.length, season: binotto ? binotto.season : null } : null,
+          teamsLocked: !!continueChamp,
+          circuitId: currentCircuit.id,
+          gameMode,
+          seasonLen: binottoSeasonLen,
+          hostTeamId: selectedTeamId,
+        });
+        lobby.target = null;
+        lobbyOpen();
+      }
+    }
   }
 
   function renderSetupModal(continueChamp = false) {
@@ -993,16 +1013,16 @@
       const card = document.createElement("div");
       card.className = "team-card" + (t.id === selectedTeamId ? " selected" : "") + (t.isMyTeam ? " is-myteam" : "");
       const swatchBg = t.secondaryColor
-        ? `linear-gradient(135deg, ${t.color} 55%, ${t.secondaryColor} 55%)`
-        : t.color;
+        ? `linear-gradient(135deg, ${esc(t.color)} 55%, ${esc(t.secondaryColor)} 55%)`
+        : esc(t.color);
       card.innerHTML = `
-        <div class="tc-head"><span class="tc-swatch" style="background:${swatchBg}"></span>${t.name}${t.isMyTeam ? ' <span class="mt-tag">MY TEAM</span>' : ""}</div>
+        <div class="tc-head"><span class="tc-swatch" style="background:${swatchBg}"></span>${esc(t.name)}${t.isMyTeam ? ' <span class="mt-tag">MY TEAM</span>' : ""}</div>
         <div class="tc-drivers">
-          <div>#${t.drivers[0].num} ${t.drivers[0].code} ${formatTraitBadges(t.drivers[0].traits)}</div>
-          <div>#${t.drivers[1].num} ${t.drivers[1].code} ${formatTraitBadges(t.drivers[1].traits)}</div>
+          <div>#${t.drivers[0].num} ${esc(t.drivers[0].code)} ${formatTraitBadges(t.drivers[0].traits)}</div>
+          <div>#${t.drivers[1].num} ${esc(t.drivers[1].code)} ${formatTraitBadges(t.drivers[1].traits)}</div>
         </div>
         <div class="tc-bars">
-          <div class="tc-b"><span>Auto ${t.carPerf}</span><div class="tc-b-track"><div class="tc-b-fill" style="width:${Math.min(100, t.carPerf)}%;background:${t.color}"></div></div></div>
+          <div class="tc-b"><span>Auto ${t.carPerf}</span><div class="tc-b-track"><div class="tc-b-fill" style="width:${Math.min(100, t.carPerf)}%;background:${esc(t.color)}"></div></div></div>
           <div class="tc-b"><span>Pit ${t.pitSkill}</span><div class="tc-b-track"><div class="tc-b-fill" style="width:${Math.min(100, t.pitSkill)}%;background:#00e5a0"></div></div></div>
           <div class="tc-b"><span>Est ${t.strategyIQ}</span><div class="tc-b-track"><div class="tc-b-fill" style="width:${Math.min(100, t.strategyIQ)}%;background:#38bdf8"></div></div></div>
         </div>
@@ -1019,7 +1039,7 @@
     const mtCard = document.createElement("div");
     mtCard.className = "team-card myteam-create-card";
     mtCard.innerHTML = myTeamConfig && myTeamConfig.enabled
-      ? `<div class="tc-head">✏️ Editar Mi Escudería</div><div class="tc-drivers"><div>${myTeamConfig.name}</div><div style="color:#00e5a0">Motor & Pilotos libres</div></div>`
+      ? `<div class="tc-head">✏️ Editar Mi Escudería</div><div class="tc-drivers"><div>${esc(myTeamConfig.name)}</div><div style="color:#00e5a0">Motor & Pilotos libres</div></div>`
       : `<div class="tc-head">✨ Crear Mi Escudería</div><div class="tc-drivers"><div>Escudería #12 personalizada</div><div style="color:#ffd166">Librea bicolor · Motor · Pilotos</div></div>`;
     mtCard.onclick = () => {
       if (typeof openMyTeamModal === "function") openMyTeamModal(false);
@@ -1034,9 +1054,9 @@
       : "";
     spot.innerHTML = `
       <small>ESCUDERÍA SELECCIONADA</small>
-      <strong>${team.name}</strong>
-      <span>#${team.drivers[0].num} ${team.drivers[0].name} <em style="color:#7dd3fc;font-style:normal">(Exp ${team.drivers[0].experience})</em> ${formatTraitBadges(team.drivers[0].traits)}</span>
-      <span>#${team.drivers[1].num} ${team.drivers[1].name} <em style="color:#7dd3fc;font-style:normal">(Exp ${team.drivers[1].experience})</em> ${formatTraitBadges(team.drivers[1].traits)}</span>
+      <strong>${esc(team.name)}</strong>
+      <span>#${team.drivers[0].num} ${esc(team.drivers[0].name)} <em style="color:#7dd3fc;font-style:normal">(Exp ${team.drivers[0].experience})</em> ${formatTraitBadges(team.drivers[0].traits)}</span>
+      <span>#${team.drivers[1].num} ${esc(team.drivers[1].name)} <em style="color:#7dd3fc;font-style:normal">(Exp ${team.drivers[1].experience})</em> ${formatTraitBadges(team.drivers[1].traits)}</span>
       ${binInfo}
     `;
     grid.appendChild(spot);
@@ -1061,7 +1081,7 @@
         : `Sala de Estrategia · ${circuit.flag} ${circuit.gpName}`;
       document.getElementById("wiz-context-chips").innerHTML = `
         <span class="w-chip">${circuit.flag} ${circuit.name} (${circuit.totalLaps}v)</span>
-        <span class="w-chip w-team">${team.name}</span>
+        <span class="w-chip w-team">${esc(team.name)}</span>
       `;
       renderBinottoPreGpBar();
 
@@ -1089,7 +1109,7 @@
         card.className = "plan-card";
         card.innerHTML = `
           <div class="plan-head">
-            <span>#${d.num} ${d.name}</span>
+            <span>#${d.num} ${esc(d.name)}</span>
             <div style="display:flex;align-items:center;gap:6px">
               <span style="font-size:10px;color:#8a95ad">Salida:</span>
               <div class="tire-pick" id="st-start-${idx}"></div>
@@ -1226,25 +1246,14 @@
   }
 
   document.getElementById("btn-start-race").onclick = () => {
-    if (mpSession.role === "guest") {
-      addRadio("2J ONLINE", "Esperando a que el Host lance la sesión...", "pit");
-      if (window.FMNet2P && FMNet2P.getState().connected) {
-        FMNet2P.send({ type: "NEED_FULL_SYNC" });
-      }
-      if (mpModal) {
-        updateMpBadges();
-        mpModal.classList.remove("hidden");
-      }
+    if (mpSession.role !== "none") {
+      lobbyOpen();
       return;
     }
-    if (mpSession.role === "host" && (!window.FMNet2P || !FMNet2P.getState().connected)) {
-      appendMpLog("⚠️ Aún no aparece conectado tu amigo (🟢). Espera a que se una o pulsa Desconectar para jugar solo.");
-      if (mpModal) {
-        updateMpBadges();
-        mpModal.classList.remove("hidden");
-      }
-      return;
-    }
+    launchRace();
+  };
+
+  function launchRace() {
     if (gameMode === "championship" && !champ) {
       resetChampionship();
       fmLog("event", "CHAMPIONSHIP_START", null, { teamId: selectedTeamId, rounds: CIRCUITS.length });
@@ -1252,6 +1261,13 @@
       if (!binotto) initBinottoCareer();
       champ = binotto;
       saveBinottoState();
+    }
+    if (champ && gameMode !== "binotto") {
+      // A My Team created on the guest side may be new: every team and driver needs a 0 entry
+      TEAMS.forEach((t) => {
+        if (champ.teamPts[t.id] === undefined) champ.teamPts[t.id] = 0;
+        t.drivers.forEach((d) => { if (champ.driverPts[d.code] === undefined) champ.driverPts[d.code] = 0; });
+      });
     }
     const activeCal = getActiveCalendarCircuits();
     if (champ) {
@@ -1264,7 +1280,7 @@
     setupModal.classList.add("hidden");
     resultsModal.classList.add("hidden");
     initRace(gameMode === "binotto");
-  };
+  }
 
   // ===== HUB DE FÁBRICA E I+D (#factory-modal) =====
   let factoryPrevPaused = false;
@@ -1331,7 +1347,7 @@
             return `
               <div class="fac-driver-card">
                 <div class="fdc-head">
-                  <span>#${d.num} ${d.name} ${formatTraitBadges(d.traits)}</span>
+                  <span>#${d.num} ${esc(d.name)} ${formatTraitBadges(d.traits)}</span>
                   <span class="fdc-auto">Auto ${eff}</span>
                 </div>
                 <div class="fdc-morale-row">
@@ -1351,10 +1367,10 @@
         <div class="fac-rnd-grid">
           <div class="fac-card">
             <div class="fc-head"><span>🏎️ Chasis / Motor (carPerf)</span><strong>Base ${dev.carPerf.toFixed(1)}</strong></div>
-            <div class="fc-sub">Bono #1 (${d0.code}): +${(binotto.carBonus[0] || 0).toFixed(1)} · Bono #2 (${d1.code}): +${(binotto.carBonus[1] || 0).toFixed(1)} (máx +12)</div>
+            <div class="fc-sub">Bono #1 (${esc(d0.code)}): +${(binotto.carBonus[0] || 0).toFixed(1)} · Bono #2 (${esc(d1.code)}): +${(binotto.carBonus[1] || 0).toFixed(1)} (máx +12)</div>
             <div class="fc-actions">
-              <button type="button" class="btn-primary fac-btn" data-fac="car-0" ${!canBuy || binotto.budgetM < 2.2 || (binotto.carBonus[0] || 0) >= 12 ? "disabled" : ""}>Mejorar Auto #1 (${d0.code}) +1.5 — $2.2M</button>
-              <button type="button" class="btn-primary fac-btn" data-fac="car-1" ${!canBuy || binotto.budgetM < 2.2 || (binotto.carBonus[1] || 0) >= 12 ? "disabled" : ""}>Mejorar Auto #2 (${d1.code}) +1.5 — $2.2M</button>
+              <button type="button" class="btn-primary fac-btn" data-fac="car-0" ${!canBuy || binotto.budgetM < 2.2 || (binotto.carBonus[0] || 0) >= 12 ? "disabled" : ""}>Mejorar Auto #1 (${esc(d0.code)}) +1.5 — $2.2M</button>
+              <button type="button" class="btn-primary fac-btn" data-fac="car-1" ${!canBuy || binotto.budgetM < 2.2 || (binotto.carBonus[1] || 0) >= 12 ? "disabled" : ""}>Mejorar Auto #2 (${esc(d1.code)}) +1.5 — $2.2M</button>
               <button type="button" class="btn-ghost fac-btn" data-fac="car-both" ${!canBuy || binotto.budgetM < 4.0 || ((binotto.carBonus[0] || 0) >= 12 && (binotto.carBonus[1] || 0) >= 12) ? "disabled" : ""}>Paquete Doble Ambos +1.5 — $4.0M</button>
             </div>
           </div>
@@ -1541,9 +1557,9 @@
       if (!bodyEl) return;
       bodyEl.innerHTML = `
         <div class="fia-season-summary">
-          <div><span>🏆 Campeón Pilotos (WDC):</span> <strong>${allDrivers[0].name} (${allDrivers[0].pts} pts)</strong></div>
-          <div><span>🏭 Campeón Constructores (WCC):</span> <strong>${allTeams[0].name} (${allTeams[0].pts} pts)</strong></div>
-          <div><span>💰 Premio WCC (${allTeams[wccIdx].name} · P${wccIdx + 1}):</span> <strong style="color:#00e5a0">+$${wccPrize.toFixed(2)}M</strong> · Caja: <strong>$${binotto.budgetM.toFixed(1)}M</strong></div>
+          <div><span>🏆 Campeón Pilotos (WDC):</span> <strong>${esc(allDrivers[0].name)} (${allDrivers[0].pts} pts)</strong></div>
+          <div><span>🏭 Campeón Constructores (WCC):</span> <strong>${esc(allTeams[0].name)} (${allTeams[0].pts} pts)</strong></div>
+          <div><span>💰 Premio WCC (${esc(allTeams[wccIdx].name)} · P${wccIdx + 1}):</span> <strong style="color:#00e5a0">+$${wccPrize.toFixed(2)}M</strong> · Caja: <strong>$${binotto.budgetM.toFixed(1)}M</strong></div>
         </div>
         <div class="fia-proposals-list">
           ${picked.map((item, idx) => {
@@ -1638,12 +1654,19 @@
   document.getElementById("btn-pause-log").onclick = () => exportRaceLog();
   document.getElementById("btn-pause-quit").onclick = () => {
     pauseModal.classList.add("hidden");
+    if (mpSession.role === "guest") {
+      leaveRoom(true);
+      return;
+    }
     openSetup(false);
   };
   window.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       if (myTeamModal && !myTeamModal.classList.contains("hidden")) { myTeamModal.classList.add("hidden"); return; }
-      if (mpModal && !mpModal.classList.contains("hidden")) { mpModal.classList.add("hidden"); return; }
+      if (window.FMLobbyUI && FMLobbyUI.isOpen() && (mpSession.role === "none" || (state && setupModal.classList.contains("hidden")))) {
+        FMLobbyUI.close();
+        return;
+      }
     }
     if (e.key === "Escape" && setupModal.classList.contains("hidden") && resultsModal.classList.contains("hidden") && redflagModal.classList.contains("hidden") && (!qualyModal || qualyModal.classList.contains("hidden")) && (!fiaVoteModal || fiaVoteModal.classList.contains("hidden"))) {
       if (factoryModal && !factoryModal.classList.contains("hidden")) closeFactoryModal();
@@ -1699,7 +1722,7 @@
       card.className = "plan-card";
       card.innerHTML = `
         <div class="plan-head">
-          <span>#${c.num} ${c.name} ${formatTraitBadges(c.traits)} <small style="color:#8a95ad">(${c.tire} ${Math.round(c.tireLife)}%)</small></span>
+          <span>#${c.num} ${esc(c.name)} ${formatTraitBadges(c.traits)} <small style="color:#8a95ad">(${c.tire} ${Math.round(c.tireLife)}%)</small></span>
           ${c.plan.stops.length < 4 && !c.dnf && c.lap < L ? `<button type="button" class="plan-add-btn" id="ls-add-${c.id}">+ Parada</button>` : ""}
         </div>
         <div class="stint-bar">
@@ -1937,7 +1960,8 @@
         if (isPlayer) {
           tire = driverPlans[dIdx] ? driverPlans[dIdx].startTire : "M";
         } else if (isRemoteHuman) {
-          tire = wp.startsWet ? (wp.startWeather >= WET_HEAVY ? "W" : "I") : "M";
+          const gPlan = guestPlansNet[dIdx];
+          tire = gPlan ? gPlan.startTire : (wp.startsWet ? (wp.startWeather >= WET_HEAVY ? "W" : "I") : "M");
         } else if (wp.startsWet) {
           tire = wp.startWeather >= WET_HEAVY ? "W" : "I";
         } else {
@@ -2005,7 +2029,9 @@
           dnfReason: "",
           punctured: false,
           warnedTire: false,
-          plan: isPlayer && driverPlans[dIdx] ? JSON.parse(JSON.stringify(driverPlans[dIdx])) : null,
+          plan: isPlayer && driverPlans[dIdx]
+            ? JSON.parse(JSON.stringify(driverPlans[dIdx]))
+            : (isRemoteHuman && guestPlansNet[dIdx] ? JSON.parse(JSON.stringify(guestPlansNet[dIdx])) : null),
           alertedStops: new Set(),
           lettingPassTimer: 0,
           holdPosition: false,
@@ -2176,8 +2202,8 @@
         return `
           <div class="q-row ${c.isPlayer ? "is-player" : ""} ${idx === 0 && s3On ? "is-pole" : ""}">
             <span class="q-pos">${idx + 1}</span>
-            <span class="q-bar" style="background:${c.color}"></span>
-            <span class="q-driver"><strong>${c.code}</strong> <small>${c.teamName}</small></span>
+            <span class="q-bar" style="background:${esc(c.color)}"></span>
+            <span class="q-driver"><strong>${esc(c.code)}</strong> <small>${esc(c.teamName)}</small></span>
             <span class="q-sectors">
               <i class="q-sec ${s1On ? c._qCls1 : ""}"></i>
               <i class="q-sec ${s2On ? c._qCls2 : ""}"></i>
@@ -2245,8 +2271,8 @@
         qGrid.innerHTML = cars.map((c, idx) => `
           <div class="q-row ${c.isPlayer ? "is-player" : ""} ${idx === 0 ? "is-pole" : ""}">
             <span class="q-pos">${idx + 1}</span>
-            <span class="q-bar" style="background:${c.color}"></span>
-            <span class="q-driver"><strong>${c.code}</strong> <small>${c.teamName}</small></span>
+            <span class="q-bar" style="background:${esc(c.color)}"></span>
+            <span class="q-driver"><strong>${esc(c.code)}</strong> <small>${esc(c.teamName)}</small></span>
             <span class="q-sectors">
               <i class="q-sec ${c._qCls1}"></i>
               <i class="q-sec ${c._qCls2}"></i>
@@ -2523,7 +2549,7 @@
     const cleanTag = tag.replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, "").trim() || "RADIO";
     const div = document.createElement("div");
     div.className = `radio-msg ${type}`;
-    div.innerHTML = `<span class="r-lap">V${lapNum}</span><span class="r-pill">${cleanTag}</span>${text}`;
+    div.innerHTML = `<span class="r-lap">V${lapNum}</span><span class="r-pill">${esc(cleanTag)}</span>${esc(text)}`;
     elRadio.prepend(div);
     while (elRadio.children.length > 40) elRadio.lastChild.remove();
 
@@ -2705,7 +2731,7 @@
       car.paceMode = val;
     } else if (cmd === "ers" && (val === "harvest" || val === "neutral" || val === "attack")) {
       car.ersMode = val;
-    } else if (cmd === "nextTire" && TIRES[val]) {
+    } else if (cmd === "nextTire" && Object.prototype.hasOwnProperty.call(TIRES, val)) {
       car.nextTire = val;
     } else if (cmd === "box") {
       executeBoxOrder(car, typeof val === "boolean" ? val : null);
@@ -2733,7 +2759,7 @@
       card.style.borderLeftColor = c.color;
       card.innerHTML = `
         <div class="d-top">
-          <div class="d-name"><span class="d-pos-tag" id="pos-${c.id}">P-</span> ${c.name} ${formatTraitBadges(c.traits)} ${showMorale ? `<span class="morale-pill ${mCls}" id="morale-${c.id}">${mEmoji} ${mVal}%</span>` : ""}</div>
+          <div class="d-name"><span class="d-pos-tag" id="pos-${c.id}">P-</span> ${esc(c.name)} ${formatTraitBadges(c.traits)} ${showMorale ? `<span class="morale-pill ${mCls}" id="morale-${c.id}">${mEmoji} ${mVal}%</span>` : ""}</div>
           <div class="order-btns">
             <button class="btn-hold" id="hold-${c.id}" title="No atacar a tu compañero (mantiene posición sin pelear ni perder tiempo)">🛡️ NO ATACAR</button>
             <button class="btn-order" id="order-${c.id}" title="Orden de equipo: pedir que deje pasar a su compañero">⇄ PASAR</button>
@@ -3007,7 +3033,7 @@
       redFlagChoice[idx] = state.weather >= WET_HEAVY ? "W" : state.weather >= WET_LIGHT ? "I" : "S";
       const row = document.createElement("div");
       row.className = "st-row";
-      row.innerHTML = `<span>#${c.num} ${c.name} (actual: ${c.tire} ${Math.round(c.tireLife)}%)</span>`;
+      row.innerHTML = `<span>#${c.num} ${esc(c.name)} (actual: ${c.tire} ${Math.round(c.tireLife)}%)</span>`;
       const picks = document.createElement("div");
       picks.className = "tire-pick";
       opts.forEach((t) => {
@@ -3494,12 +3520,19 @@
       }
 
       // Player planned pit window reminder (advisory only — player decides!)
-      if (c.isPlayer && c.plan) {
+      if ((c.isPlayer || c.isRemoteHuman) && c.plan) {
         const nextStop = c.plan.stops[c.pitCount];
         if (nextStop && c.lap === nextStop.lap && !c.alertedStops.has(c.pitCount)) {
           c.alertedStops.add(c.pitCount);
           logEvent("PIT_WINDOW_ALERT", c.code, { plannedLap: nextStop.lap, plannedTire: nextStop.tire });
-          addRadio("📋 ESTRATEGIA " + c.code, `Ventana de parada planificada (V${nextStop.lap} → ${TIRES[nextStop.tire].name}). Tú decides si entras.`, "pit");
+          const alertTag = "📋 ESTRATEGIA " + c.code;
+          const alertText = `Ventana de parada planificada (V${nextStop.lap} → ${TIRES[nextStop.tire].name}). Tú decides si entras.`;
+          if (c.isPlayer) {
+            addRadio(alertTag, alertText, "pit");
+          } else if (window.FMNet2P && FMNet2P.getState().connected) {
+            // Remote guest's car: the alert goes only to that guest, not to the host radio
+            FMNet2P.send({ type: "RADIO_SYNC", tag: alertTag, text: alertText, msgType: "pit" });
+          }
         }
       }
 
@@ -4029,6 +4062,9 @@
 
   function showResultsModal(sorted) {
     finishLogSession(sorted);
+    if (window.FMLobbyUI) FMLobbyUI.resultsNote(null);
+    if (mpSession.role === "guest") lobby.resultsEp = state.syncEpoch;
+    if (mpSession.role === "host" && lobby.core) lobby.core.raceFinished();
     const cir = currentCircuit;
     const leaderTime = sorted[0].finishTime;
     const activeCal = getActiveCalendarCircuits();
@@ -4053,10 +4089,10 @@
       const c = sorted[idx];
       if (!c) return "";
       return `
-        <div class="pod-card ${cls}" style="border-top:4px solid ${c.color}">
+        <div class="pod-card ${cls}" style="border-top:4px solid ${esc(c.color)}">
           <div class="pod-pos">${label}</div>
-          <div class="pod-name">${c.name}</div>
-          <div class="pod-team">${c.teamName}</div>
+          <div class="pod-name">${esc(c.name)}</div>
+          <div class="pod-team">${esc(c.teamName)}</div>
         </div>
       `;
     }).join("");
@@ -4071,13 +4107,13 @@
       if (c.dryCompoundPenalty) penTag += ` <span style="color:#ff5b57;font-weight:800">(+15s FIA)</span>`;
       if (c.twoStopPenalty) penTag += ` <span style="color:#ff5b57;font-weight:800">(+20s 2-Stop)</span>`;
       if (c.fiaTimePenalty > 0) penTag += ` <span style="color:#ff5b57;font-weight:800">(+${c.fiaTimePenalty}s FIA)</span>`;
-      const statusStr = c.dsq ? `DSQ (${c.dnfReason})` : `DNF (${c.dnfReason})`;
+      const statusStr = c.dsq ? `DSQ (${esc(c.dnfReason)})` : `DNF (${esc(c.dnfReason)})`;
       const gap = c.dnf ? statusStr : (i === 0 ? formatTime(c.finishTime) + penTag : `+${(c.finishTime - leaderTime).toFixed(2)}s${penTag}`);
       return `
         <tr class="${c.isPlayer ? "is-player" : ""}">
           <td><strong>${i + 1}</strong></td>
-          <td><span style="color:${c.color}">●</span> ${c.name} ${state.fastestLap.code === c.code ? "⚡" : ""}</td>
-          <td>${c.teamName}</td>
+          <td><span style="color:${esc(c.color)}">●</span> ${esc(c.name)} ${state.fastestLap.code === c.code ? "⚡" : ""}</td>
+          <td>${esc(c.teamName)}</td>
           <td>${gap}</td>
           <td>${c.pitCount}</td>
           <td><strong>${pts > 0 ? "+" + pts + (flBonus ? "⚡" : "") : "—"}</strong></td>
@@ -4094,9 +4130,9 @@
         postBox.classList.remove("hidden");
         postBox.innerHTML = `
           <span class="bpr-pill gain">💰 Premio GP: +$${pr.gpPrizeM.toFixed(2)}M</span>
-          <span class="bpr-pill ${pr.sponsorMet ? "gain" : "loss"}">${pr.sponsorMet ? "✅" : "❌"} ${pr.sponsorName}: ${pr.sponsorMet ? `+$${pr.sponsorRewardM.toFixed(1)}M` : "Fallido"}</span>
-          <span class="bpr-pill ${insp.playerCaught ? "loss" : "ok"}">${insp.text}</span>
-          ${insp.aiDsq && insp.aiDsq.length ? `<span class="bpr-pill loss">🕵️ DSQ IA: ${insp.aiDsq.join(", ")}</span>` : ""}
+          <span class="bpr-pill ${pr.sponsorMet ? "gain" : "loss"}">${pr.sponsorMet ? "✅" : "❌"} ${esc(pr.sponsorName)}: ${pr.sponsorMet ? `+$${pr.sponsorRewardM.toFixed(1)}M` : "Fallido"}</span>
+          <span class="bpr-pill ${insp.playerCaught ? "loss" : "ok"}">${esc(insp.text)}</span>
+          ${insp.aiDsq && insp.aiDsq.length ? `<span class="bpr-pill loss">🕵️ DSQ IA: ${esc(insp.aiDsq.join(", "))}</span>` : ""}
           <span class="bpr-pill">🔬 Desarrollo IA: ${pr.aiUpgradeCount} equipos</span>
           <span class="bpr-pill">🏦 Caja: $${binotto.budgetM.toFixed(1)}M</span>
         `;
@@ -4112,18 +4148,22 @@
 
     const btnChampEnd = document.getElementById("btn-view-champ-end");
     const btnNext = document.getElementById("btn-next-race");
+    const btnLobbyChange = document.getElementById("btn-lobby-change");
     if (mpSession.role === "guest") {
       btnChampEnd.classList.add("hidden");
-      btnNext.textContent = "⏳ Volver al Lobby 2J / Esperar al Host";
+      if (btnLobbyChange) btnLobbyChange.classList.add("hidden");
+      const guestSingle = gameMode === "single";
+      btnNext.textContent = guestSingle ? "🔁 Revancha" : "➡️ Siguiente ronda";
       btnNext.onclick = () => {
+        if (!lobby.core || !state) return;
+        lobby.dismissedEp = state.syncEpoch;
+        lobby.core.setAgain(state.syncEpoch);
         resultsModal.classList.add("hidden");
         openSetup(false);
-        if (mpModal) {
-          updateMpBadges();
-          mpModal.classList.remove("hidden");
-        }
+        lobbyOpen();
       };
     } else if (champ) {
+      if (btnLobbyChange) btnLobbyChange.classList.add("hidden");
       btnChampEnd.classList.remove("hidden");
       if (!isFinalChampRace) {
         const nextCir = activeCal[champ.roundIdx + 1] || CIRCUITS[0];
@@ -4147,8 +4187,25 @@
           openSetup(false);
         };
       }
+    } else if (mpSession.role === "host" && lobby.core) {
+      btnChampEnd.classList.add("hidden");
+      btnNext.textContent = "🔁 Revancha (mismo circuito)";
+      btnNext.onclick = () => {
+        lobby.target = "strategy";
+        resultsModal.classList.add("hidden");
+        openSetup(false);
+      };
+      if (btnLobbyChange) {
+        btnLobbyChange.classList.remove("hidden");
+        btnLobbyChange.onclick = () => {
+          lobby.target = "circuit";
+          resultsModal.classList.add("hidden");
+          openSetup(false);
+        };
+      }
     } else {
       btnChampEnd.classList.add("hidden");
+      if (btnLobbyChange) btnLobbyChange.classList.add("hidden");
       btnNext.textContent = "🔁 Correr otra vez / Cambiar circuito";
       btnNext.onclick = () => {
         resultsModal.classList.add("hidden");
@@ -4181,8 +4238,8 @@
     document.getElementById("wdc-tbody").innerHTML = allDrivers.map((d, i) => `
       <tr class="${d.teamId === localTeamId ? "is-player" : ""}">
         <td><strong>${i + 1}</strong></td>
-        <td><span style="color:${d.color}">●</span> ${d.name}</td>
-        <td>${d.teamName}</td>
+        <td><span style="color:${esc(d.color)}">●</span> ${esc(d.name)}</td>
+        <td>${esc(d.teamName)}</td>
         <td><strong>${d.pts}</strong></td>
       </tr>
     `).join("");
@@ -4190,7 +4247,7 @@
     document.getElementById("wcc-tbody").innerHTML = allTeams.map((t, i) => `
       <tr class="${t.id === localTeamId ? "is-player" : ""}">
         <td><strong>${i + 1}</strong></td>
-        <td><span style="color:${t.color}">●</span> ${t.name}</td>
+        <td><span style="color:${esc(t.color)}">●</span> ${esc(t.name)}</td>
         <td><strong>${t.pts}</strong></td>
       </tr>
     `).join("");
@@ -4631,9 +4688,9 @@
 
   function renderMyTeamPreview() {
     if (!mtDraft || !mtPreviewBox) return;
-    const c1 = mtDraft.color || "#00e5a0";
-    const c2 = mtDraft.secondaryColor || "#ffd166";
-    const teamLabel = (mtDraft.name || "MY TEAM GP").toUpperCase();
+    const c1 = esc(mtDraft.color || "#00e5a0");
+    const c2 = esc(mtDraft.secondaryColor || "#ffd166");
+    const teamLabel = esc((mtDraft.name || "MY TEAM GP").toUpperCase());
     mtPreviewBox.innerHTML = `
       <svg viewBox="0 0 260 110" style="width:100%;max-width:260px;height:100px;display:block;margin:0 auto">
         <defs>
@@ -4744,7 +4801,7 @@
     if (!myTeamModal) return;
     editingGuestMyTeam = !!forGuest;
     const baseSrc = editingGuestMyTeam
-      ? (guestMyTeamConfig || {
+      ? (guestMyTeamConfig || (myTeamConfig && myTeamConfig.enabled ? myTeamConfig : {
           enabled: true,
           id: "myteam_p2",
           name: "Guest GP",
@@ -4752,7 +4809,7 @@
           secondaryColor: "#ff5b57",
           engineId: "mercedes",
           driverCodes: ["TSU", "RIC"],
-        })
+        }))
       : myTeamConfig;
     mtDraft = JSON.parse(JSON.stringify(baseSrc));
     if (!Array.isArray(mtDraft.driverCodes)) mtDraft.driverCodes = ["PAL", "MON"];
@@ -4801,28 +4858,38 @@
       if (myTeamModal) myTeamModal.classList.add("hidden");
     };
   }
+  function teamChangeBlocked() {
+    const snap = lobby.core && lobby.core.snap();
+    if (!snap) return false;
+    const me = mpSession.role === "guest" ? snap.guest : snap.host;
+    const open = snap.stage === "room" || snap.stage === "circuit" ||
+      (snap.stage === "teams" && !me.ready && !(snap.teamsLocked && me.teamId));
+    if (open) return false;
+    lobbyToast("Ya confirmaste tu escudería: quita el Listo para cambiarla", "warn");
+    if (myTeamModal) myTeamModal.classList.add("hidden");
+    return true;
+  }
+
   if (btnMyTeamDisable) {
     btnMyTeamDisable.onclick = () => {
+      if (teamChangeBlocked()) return;
       if (editingGuestMyTeam) {
         logMyTeamEvent("MYTEAM_DISABLED", null);
         guestMyTeamConfig = null;
-        if (mpSession.guestTeamId === "myteam_p2") {
-          mpSession.guestTeamId = BASE_TEAMS.find((t) => t.id !== selectedTeamId)?.id || "mclaren";
-        }
-        refreshGuestTeamSelect();
-        if (window.FMNet2P && FMNet2P.getState().connected) {
-          FMNet2P.send({
-            type: "GUEST_TEAM_UPDATE",
-            guestTeamId: mpSession.guestTeamId,
-            guestMyTeam: null,
-          });
-        }
+        rebuildActiveTeamsGrid();
+        if (lobby.core && mpSession.role === "guest") lobby.core.setMyTeam(null);
       } else {
         myTeamConfig.enabled = false;
         logMyTeamEvent("MYTEAM_DISABLED", null);
         saveMyTeamConfig();
-        if (selectedTeamId === "myteam_p1") selectedTeamId = "ferrari";
+        const wasMine = selectedTeamId === "myteam_p1";
+        if (wasMine) selectedTeamId = mpSession.role === "host" && mpSession.guestTeamId === "ferrari" ? "mclaren" : "ferrari";
         rebuildActiveTeamsGrid();
+        if (lobby.core && mpSession.role === "host") {
+          lobby.core.setMyTeam(null);
+          const dSnap = lobby.core.snap();
+          if (wasMine && dSnap && dSnap.stage === "teams") lobby.core.pickTeam(selectedTeamId);
+        }
         if (!wizContinueChamp && (!binotto || binotto.roundIdx === 0)) {
           binottoInitMeta = null;
           if (gameMode === "binotto") binotto = null;
@@ -4838,6 +4905,7 @@
   if (btnMyTeamSave) {
     btnMyTeamSave.onclick = () => {
       if (!mtDraft || mtDraft.driverCodes.length !== 2) return;
+      if (teamChangeBlocked()) return;
       mtDraft.name = (mtNameInput && mtNameInput.value.trim()) || (editingGuestMyTeam ? "Guest GP" : "Andes Motorsport");
       mtDraft.color = (mtColor1Input && mtColor1Input.value) || mtDraft.color || "#00e5a0";
       mtDraft.secondaryColor = (mtColor2Input && mtColor2Input.value) || mtDraft.secondaryColor || "#ffd166";
@@ -4847,16 +4915,12 @@
         guestMyTeamConfig = JSON.parse(JSON.stringify(mtDraft));
         guestMyTeamConfig.id = "myteam_p2";
         logMyTeamEvent("MYTEAM_SAVED", guestMyTeamConfig);
-        mpSession.guestTeamId = "myteam_p2";
         rebuildActiveTeamsGrid();
-        refreshGuestTeamSelect();
-        if (window.FMNet2P && FMNet2P.getState().connected) {
-          FMNet2P.send({
-            type: "GUEST_TEAM_UPDATE",
-            guestTeamId: "myteam_p2",
-            guestMyTeam: guestMyTeamConfig,
-          });
-          appendMpLog(`✨ Tu escudería "${guestMyTeamConfig.name}" enviada al Host.`);
+        if (lobby.core && mpSession.role === "guest") {
+          lobby.core.setMyTeam(guestMyTeamConfig);
+          const gSnap = lobby.core.snap();
+          if (gSnap && gSnap.stage === "teams") lobby.core.pickTeam("myteam_p2");
+          else lobby.core.setFav("myteam_p2");
         }
       } else {
         myTeamConfig = JSON.parse(JSON.stringify(mtDraft));
@@ -4866,6 +4930,11 @@
         rebuildActiveTeamsGrid();
         selectedTeamId = "myteam_p1";
         document.documentElement.style.setProperty("--team-accent", myTeamConfig.color);
+        if (lobby.core && mpSession.role === "host") {
+          lobby.core.setMyTeam(myTeamConfig);
+          const hSnap = lobby.core.snap();
+          if (hSnap && hSnap.stage === "teams") lobby.core.pickTeam("myteam_p1", myTeamConfig);
+        }
         if (!wizContinueChamp && (!binotto || binotto.roundIdx === 0)) {
           binottoInitMeta = null;
           if (gameMode === "binotto") binotto = null;
@@ -4877,96 +4946,34 @@
     };
   }
 
-  // ===== 2-PLAYER ONLINE WEBRTC P2P MULTIPLAYER (#mp-modal & SYNC PROTOCOL) =====
-  const mpModal = document.getElementById("mp-modal");
+  // ===== 2-PLAYER ONLINE (lobby controller: lobby-core.js state machine, lobby-ui.js DOM, net2p.js transport) =====
   const btnMpTop = document.getElementById("btn-mp-top");
   const hudMpStatus = document.getElementById("hud-mp-status");
   const btnMpWiz = document.getElementById("btn-mp-wiz");
-  const mpConnBadge = document.getElementById("mp-conn-badge");
-  const btnMpHost = document.getElementById("btn-mp-host");
-  const mpHostCodeEl = document.getElementById("mp-host-code");
-  const btnMpCopy = document.getElementById("btn-mp-copy");
-  const mpJoinInput = document.getElementById("mp-join-input");
-  const btnMpJoin = document.getElementById("btn-mp-join");
-  const mpGuestTeamWrap = document.getElementById("mp-guest-team-wrap");
-  const mpGuestTeamSelect = document.getElementById("mp-guest-team-select");
-  const btnMpGuestMyTeam = document.getElementById("btn-mp-guest-myteam");
-  const mpLogEl = document.getElementById("mp-log");
-  const btnMpDisconnect = document.getElementById("btn-mp-disconnect");
-  const btnMpClose = document.getElementById("btn-mp-close");
-
-  let remoteHostTeamId = "ferrari";
-
-  function appendMpLog(msg) {
-    if (!mpLogEl) return;
-    const line = document.createElement("div");
-    line.className = "mp-log-line";
-    line.textContent = msg;
-    mpLogEl.prepend(line);
-    while (mpLogEl.children.length > 25) mpLogEl.lastChild.remove();
-  }
-
+  const lobby = { core: null, lines: [], target: null, prev: null, dismissedEp: null, resultsEp: null, raceVer: -1 };
+  const LOBBY_SESSION_KEY = "fm26_room";
+  const LOBBY_SESSION_MAX_AGE_MS = 3 * 60 * 60 * 1000;
+  let lobbyRoomCode = null;
   let lastFullSyncReqAt = 0;
+  let lastNeedSyncAt = 0;
+  let guestFollowSince = 0;
+  let guestResultsSince = 0;
 
   function serializeFastestLap(fl) {
     if (!fl || !fl.code || !Number.isFinite(fl.time)) return null;
     return { code: fl.code, time: +fl.time.toFixed(3) };
   }
 
-  function updateMpBadges() {
-    const netSt = window.FMNet2P ? FMNet2P.getState() : { connected: false, role: "none", roomCode: "", transport: "none", pingMs: 0 };
-    const viaTag = netSt.transport && netSt.transport !== "none" ? ` · ${netSt.transport}` : "";
-    const pingTag = netSt.pingMs > 0 ? ` ${netSt.pingMs}ms` : "";
+  function updateMpHud() {
+    const netConnected = !!(window.FMNet2P && FMNet2P.getState().connected);
     if (hudMpStatus) {
-      hudMpStatus.textContent = netSt.connected
+      const netSt = window.FMNet2P ? FMNet2P.getState() : { transport: "none" };
+      const viaTag = netSt.transport && netSt.transport !== "none" ? ` · ${netSt.transport}` : "";
+      hudMpStatus.textContent = netConnected
         ? `2J ON${viaTag}`
-        : (netSt.role === "host" && netSt.roomCode ? netSt.roomCode : "OFF");
-      hudMpStatus.classList.toggle("online", !!netSt.connected);
+        : (mpSession.role === "host" && lobbyRoomCode ? lobbyRoomCode : "OFF");
+      hudMpStatus.classList.toggle("online", netConnected);
     }
-    if (mpConnBadge) {
-      if (netSt.connected) {
-        mpConnBadge.textContent = netSt.role === "host"
-          ? `🟢 Conectado (Host · ${netSt.roomCode}${viaTag}${pingTag})`
-          : `🟢 Conectado (Invitado · ${netSt.roomCode}${viaTag}${pingTag})`;
-        mpConnBadge.className = "mp-badge online";
-      } else if (netSt.role === "host" && netSt.roomCode) {
-        mpConnBadge.textContent = `🟡 Esperando rival (${netSt.roomCode})`;
-        mpConnBadge.className = "mp-badge waiting";
-      } else if (netSt.role === "guest" && netSt.active) {
-        mpConnBadge.textContent = `🟡 Conectando a ${netSt.roomCode}...`;
-        mpConnBadge.className = "mp-badge waiting";
-      } else {
-        mpConnBadge.textContent = "⚪ Desconectado";
-        mpConnBadge.className = "mp-badge";
-      }
-    }
-    if (btnMpDisconnect) {
-      const isIdle = !netSt.active && mpSession.role === "none";
-      btnMpDisconnect.disabled = isIdle;
-      btnMpDisconnect.classList.toggle("hidden", isIdle);
-    }
-  }
-
-  function refreshGuestTeamSelect() {
-    if (!mpGuestTeamWrap || !mpGuestTeamSelect) return;
-    const showWrap = mpSession.role === "guest" && mpSession.mpMode === "rivals";
-    mpGuestTeamWrap.classList.toggle("hidden", !showWrap);
-    if (!showWrap) return;
-
-    const options = [];
-    if (guestMyTeamConfig && guestMyTeamConfig.enabled) {
-      options.push({ id: "myteam_p2", label: `✨ ${guestMyTeamConfig.name} (Mi Escudería)` });
-    }
-    BASE_TEAMS.forEach((t) => {
-      if (t.id !== remoteHostTeamId) {
-        options.push({ id: t.id, label: `${t.name} (Auto ${t.carPerf})` });
-      }
-    });
-    mpGuestTeamSelect.innerHTML = options.map((o) => `<option value="${o.id}">${o.label}</option>`).join("");
-    if (!options.some((o) => o.id === mpSession.guestTeamId)) {
-      mpSession.guestTeamId = options[0] ? options[0].id : "mclaren";
-    }
-    mpGuestTeamSelect.value = mpSession.guestTeamId;
   }
 
   function sendRaceStartSync() {
@@ -5009,6 +5016,7 @@
         ego: c.ego,
         experience: c.experience,
         traits: c.traits,
+        plan: c.isRemoteHuman ? c.plan : null,
         morale: c.morale,
         gridPos: c.gridPos,
         progress: +c.progress.toFixed(5),
@@ -5110,43 +5118,46 @@
     }
   }
 
-  function handleNetMessage(msg) {
-    if (!msg || typeof msg !== "object") return;
+  let guestGoneAt = 0;
+  function syncGuestControl() {
+    if (mpSession.role !== "host" || !lobby.core || !raceInProgress()) return;
+    const snap = lobby.core.snap();
+    if (!snap) return;
+    const here = !snap.guest.away && lobbyConnected();
+    if (here) guestGoneAt = 0;
+    else if (!guestGoneAt) guestGoneAt = Date.now();
+    const keep = here || Date.now() - guestGoneAt < 25000;
+    state.cars.forEach((c) => {
+      const theirs = mpSession.mpMode === "coop"
+        ? c.teamId === selectedTeamId && c.driverIdx === 1
+        : c.teamId === mpSession.guestTeamId;
+      if (theirs) c.isRemoteHuman = keep;
+    });
+  }
+  setInterval(syncGuestControl, 1000);
 
-    if (msg.type === "WELCOME") {
-      mpSession.mpMode = msg.mpMode === "coop" ? "coop" : "rivals";
-      remoteHostTeamId = msg.hostTeamId || "ferrari";
-      remoteHostMyTeamConfig = msg.myTeamConfig || null;
-      document.querySelectorAll("#mp-role-mode .bcb-pill").forEach((p) => {
-        p.classList.toggle("active", p.dataset.mpmode === mpSession.mpMode);
-      });
-      rebuildActiveTeamsGrid();
-      refreshGuestTeamSelect();
-      const hostTeamObj = TEAMS.find((t) => t.id === remoteHostTeamId);
-      appendMpLog(mpSession.mpMode === "coop"
-        ? `🤝 Cooperativo: Piloto #2 en ${hostTeamObj ? hostTeamObj.name : remoteHostTeamId}`
-        : `🏁 Rivales: Host eligió ${hostTeamObj ? hostTeamObj.name : remoteHostTeamId}. Elige tu escudería.`);
-      updateMpBadges();
-      if (window.FMNet2P) {
-        FMNet2P.send({
-          type: "GUEST_CONFIG",
-          guestTeamId: mpSession.guestTeamId,
-          guestMyTeam: guestMyTeamConfig && guestMyTeamConfig.enabled ? guestMyTeamConfig : null,
-        });
+  function handleNetMessage(msg) {
+    if (!window.FMLobbyCore || !lobby.core) return;
+    msg = FMLobbyCore.sanitizeMessage(msg);
+    if (!msg) return;
+
+    if (msg.type.indexOf("LOBBY_") === 0) {
+      if (msg.type === "LOBBY_LEAVE" && mpSession.role === "host" && state && state.phase !== "FINISHED") {
+        state.cars.forEach((c) => { if (c.isRemoteHuman) c.isRemoteHuman = false; });
+        guestGoneAt = 1;
+        addRadio("🔌 2J", "Tu rival abandonó la sala: sus monoplazas pasan a la IA.", "warn");
       }
-    } else if (msg.type === "GUEST_CONFIG" || msg.type === "GUEST_TEAM_UPDATE") {
-      mpSession.guestTeamId = msg.guestTeamId || "mclaren";
-      guestMyTeamConfig = msg.guestMyTeam || null;
-      rebuildActiveTeamsGrid();
-      const gTeam = TEAMS.find((t) => t.id === mpSession.guestTeamId);
-      appendMpLog(mpSession.mpMode === "coop"
-        ? "✅ Amigo listo en tu muro como Piloto #2."
-        : `✅ Amigo conectado con ${gTeam ? gTeam.name : mpSession.guestTeamId}`);
-      updateMpBadges();
-      syncActiveSessionToGuestIfRunning();
-    } else if (msg.type === "NEED_FULL_SYNC" && mpSession.role === "host") {
+      lobby.core.receive(msg);
+      return;
+    }
+
+    const guestOnly = ["RACE_START_SYNC", "REDFLAG_RESUME_SYNC", "RADIO_SYNC", "EXPLOSION_SYNC", "RACE_FINISH_SYNC"];
+    if (guestOnly.indexOf(msg.type) !== -1 && mpSession.role !== "guest") return;
+
+    if (msg.type === "NEED_FULL_SYNC" && mpSession.role === "host") {
       syncActiveSessionToGuestIfRunning();
     } else if (msg.type === "RACE_START_SYNC") {
+      if (state && state.phase === "FINISHED" && lobby.resultsEp === msg.syncEpoch) return; // late repeat of a race already shown
       const prevSync = state ? { epoch: state.syncEpoch, phase: state.phase, raceTime: state.raceTime } : null;
       // Resync only when the logger still has a race session open; otherwise (menu, or a finished race resent) open/skip accordingly.
       // Fallback when FMLog.isRaceActive is missing: previous phase is not FINISHED.
@@ -5157,7 +5168,7 @@
       if (lightsInterval) { clearInterval(lightsInterval); lightsInterval = null; }
       if (lightsTimeout) { clearTimeout(lightsTimeout); lightsTimeout = null; }
       if (setupModal) setupModal.classList.add("hidden");
-      if (mpModal) mpModal.classList.add("hidden");
+      lobbyClose();
       if (resultsModal) resultsModal.classList.add("hidden");
       if (standingsModal) standingsModal.classList.add("hidden");
       if (pauseModal) pauseModal.classList.add("hidden");
@@ -5166,6 +5177,8 @@
       if (qualyModal) qualyModal.classList.add("hidden");
       if (lightsOverlay) lightsOverlay.classList.add("hidden");
 
+      const lobbySnap = lobby.core ? lobby.core.snap() : null;
+      lobby.raceVer = lobbySnap ? lobbySnap.ver : -1;
       gameMode = msg.gameMode || "single";
       mpSession.mpMode = msg.mpMode === "coop" ? "coop" : "rivals";
       selectedTeamId = msg.hostTeamId || selectedTeamId;
@@ -5183,6 +5196,7 @@
 
       const cars = (msg.carsInit || []).map((ci) => {
         const isPlayer = isLocalControlledCar({ teamId: ci.teamId, driverIdx: ci.driverIdx });
+        const oldCar = state && state.cars ? state.cars.find((x) => x.id === ci.id) : null;
         return {
           ...ci,
           isPlayer,
@@ -5212,7 +5226,9 @@
           dnfReason: ci.dnfReason || "",
           punctured: false,
           warnedTire: false,
-          plan: null,
+          plan: isPlayer && ci.plan
+            ? ci.plan
+            : (isResync && oldCar && oldCar.plan ? oldCar.plan : null),
           alertedStops: new Set(),
           lettingPassTimer: 0,
           holdPosition: false,
@@ -5309,14 +5325,18 @@
       showLightsSequence();
     } else if (msg.type === "STATE_SNAP" && mpSession.role === "guest") {
       // Self-healing sync: if Guest missed RACE_START_SYNC or joined mid-race, request full snapshot
+      const hostLobbyStage = lobby.core && lobby.core.snap() ? lobby.core.snap().stage : null;
       if (!state || (msg.ep && state.syncEpoch !== msg.ep) || (setupModal && !setupModal.classList.contains("hidden"))) {
         const nowReq = Date.now();
-        if (nowReq - lastFullSyncReqAt > 1000 && window.FMNet2P) {
+        // Late packets of a race the host already left must not pull the guest out of the lobby
+        if (hostLobbyStage === "race" && nowReq - lastFullSyncReqAt > 1000 && window.FMNet2P) {
           lastFullSyncReqAt = nowReq;
           FMNet2P.send({ type: "NEED_FULL_SYNC" });
         }
         return;
       }
+
+      if (state.phase === "FINISHED" && msg.phase !== "FINISHED") return;
 
       const prevPhase = state.phase;
       state.raceTime = msg.raceTime ?? state.raceTime;
@@ -5446,6 +5466,8 @@
         });
       }
     } else if (msg.type === "RACE_FINISH_SYNC" && state) {
+      // Finish of a race whose start has not arrived yet, or a repeat: the lobby snapshot triggers a resync if needed
+      if (msg.ep !== state.syncEpoch || lobby.resultsEp === msg.ep) return;
       state.phase = "FINISHED";
       if (msg.fastestLap) state.fastestLap = msg.fastestLap;
       (msg.results || []).forEach((res) => {
@@ -5472,131 +5494,601 @@
     }
   }
 
-  function handleNetEvent(evt) {
-    if (!evt) return;
-    if (evt.type === "code") {
-      if (mpHostCodeEl) mpHostCodeEl.textContent = evt.roomCode;
-      appendMpLog(`📡 Sala creada: ${evt.roomCode}. Comparte este código con tu amigo.`);
-      updateMpBadges();
-    } else if (evt.type === "connected") {
-      updateMpBadges();
-      if (mpSession.role === "host" && window.FMNet2P) {
-        appendMpLog("🔗 Invitado conectado. Enviando configuración...");
-        FMNet2P.send({
-          type: "WELCOME",
-          mpMode: mpSession.mpMode,
-          gameMode,
-          circuitId: currentCircuit.id,
-          hostTeamId: selectedTeamId,
-          myTeamConfig: myTeamConfig && myTeamConfig.enabled ? myTeamConfig : null,
-        });
-      } else {
-        appendMpLog("🔗 Conectado al Host. Esperando bienvenida...");
-      }
-    } else if (evt.type === "data") {
-      handleNetMessage(evt.payload);
-    } else if (evt.type === "disconnected") {
-      appendMpLog("⚠️ Conexión P2P cerrada.");
-      updateMpBadges();
-    } else if (evt.type === "error") {
-      appendMpLog(`❌ ${evt.message || "Error P2P"}`);
-      updateMpBadges();
+  // ----- lobby helpers -----
+  const LOBBY_STAGE_NAMES = { room: "Sala", circuit: "Circuito", teams: "Escuderías", strategy: "Estrategia", grid: "Parrilla", race: "Carrera", results: "Resultados" };
+
+  function lobbyConnected() {
+    return !!(window.FMNet2P && FMNet2P.getState().connected);
+  }
+
+  function lobbyNet() {
+    const s = window.FMNet2P ? FMNet2P.getState() : {};
+    return {
+      active: !!s.active,
+      connected: !!s.connected,
+      transport: s.transport || "none",
+      pingMs: s.pingMs || 0,
+      roomCode: lobbyRoomCode || s.roomCode || "",
+      lastRxAgoMs: s.lastRxAgoMs ?? null,
+    };
+  }
+
+  function lobbyLine(text) {
+    lobby.lines.unshift(text);
+    if (lobby.lines.length > 30) lobby.lines.length = 30;
+  }
+
+  function lobbyLog(type, data) {
+    fmLog("event", type, null, data);
+    const theirs = (who) => (who === "guest") === (mpSession.role === "host");
+    let text = null;
+    if (type === "LOBBY_STAGE") text = "➡️ Fase: " + (LOBBY_STAGE_NAMES[data && data.stage] || "—");
+    else if (type === "LOBBY_TEAM") text = theirs(data && data.who) ? "🏁 Tu amigo eligió escudería" : "🏁 Elegiste escudería";
+    else if (type === "LOBBY_READY" && data && data.ready) text = theirs(data.who) ? "✅ Tu amigo está listo" : "✅ Estás listo";
+    else if (type === "LOBBY_GUEST_AWAY") text = "🔌 Tu amigo se desconectó (lo esperamos)";
+    else if (type === "LOBBY_GUEST_BACK") text = "🟢 Tu amigo volvió";
+    else if (type === "LOBBY_GUEST_LEFT") text = "🚪 Tu amigo salió de la sala";
+    if (text) lobbyLine(text);
+  }
+
+  function lobbyToast(text, kind = "info") {
+    if (window.FMLobbyUI) FMLobbyUI.toast(text, kind);
+    else addRadio("2J", text, kind === "warn" ? "warn" : "pit");
+  }
+
+  function lobbyOpen() {
+    if (!window.FMLobbyUI) {
+      addRadio("2J", "El lobby 2J no está disponible en este navegador.", "warn");
+      return;
+    }
+    FMLobbyUI.open();
+    renderLobby();
+  }
+
+  function lobbyClose() {
+    if (window.FMLobbyUI) FMLobbyUI.close();
+  }
+
+  function lobbyCalendarCircuitId() {
+    if (gameMode === "single") return currentCircuit.id;
+    const cal = getActiveCalendarCircuits();
+    return cal[0] ? cal[0].id : currentCircuit.id;
+  }
+
+  function lobbyModel() {
+    const core = lobby.core;
+    const snap = core ? core.snap() : null;
+    let own = { teamId: null, myTeam: null, plans: null, ready: false, favTeamId: null, pending: false };
+    if (core && snap && mpSession.role === "host") {
+      const full = core.full();
+      own = {
+        teamId: snap.host.teamId,
+        myTeam: snap.host.myTeam,
+        plans: full && full.host ? full.host.plans : null,
+        ready: !!snap.host.ready,
+        favTeamId: null,
+        pending: false,
+      };
+    } else if (core && mpSession.role === "guest") {
+      const g = core.own();
+      own = { ...g, ready: !!(snap && g.readyFor && g.readyFor === snap.key) };
+    }
+    return {
+      role: mpSession.role,
+      net: lobbyNet(),
+      snap,
+      own,
+      inRace: !!state && setupModal.classList.contains("hidden"),
+      lines: lobby.lines,
+    };
+  }
+
+  function renderLobby() {
+    if (window.FMLobbyUI) FMLobbyUI.render(lobbyModel());
+  }
+
+  // Same preparation as goToStep(3), without rendering the wizard. The host
+  // forecast uses a neutral accuracy team (mean strategy IQ) in rivals.
+  function lobbyMakeForecast() {
+    if (gameMode === "binotto" && !wizContinueChamp) {
+      const chkT34El = document.getElementById("chk-t34-mode");
+      const t34Now = !!(chkT34El && chkT34El.checked);
+      const needsInit = !binotto || !binottoInitMeta ||
+        binottoInitMeta.teamId !== selectedTeamId ||
+        binottoInitMeta.seasonLen !== binottoSeasonLen ||
+        binottoInitMeta.t34Enabled !== t34Now;
+      if (needsInit) initBinottoCareer();
+    }
+    const activeCal = getActiveCalendarCircuits();
+    const activeIdx = champ ? champ.roundIdx : (gameMode === "single" ? Math.min(selectedCircuitIdx, activeCal.length - 1) : 0);
+    const circuit = activeCal[activeIdx] || CIRCUITS[0];
+    setCircuit(circuit);
+    const hostTeam = TEAMS.find((t) => t.id === selectedTeamId) || TEAMS[0];
+    let accTeam = hostTeam;
+    const guestTeam = mpSession.mpMode === "coop" ? null : TEAMS.find((t) => t.id === mpSession.guestTeamId);
+    if (guestTeam && guestTeam.id !== hostTeam.id) {
+      accTeam = { ...hostTeam, strategyIQ: Math.round((hostTeam.strategyIQ + guestTeam.strategyIQ) / 2) };
+    }
+    pendingForecast = FMPlanner.buildWeatherCurve(circuit, accTeam, null);
+    cachedCircuitWeather = { circuitId: circuit.id, actual: pendingForecast.actual };
+    return pendingForecast;
+  }
+
+  // Binotto pre-GP bar lives in the lobby while the host is in strategy
+  function returnBinottoPreGpBar() {
+    const bar = document.getElementById("binotto-pregp-bar");
+    const grid = document.querySelector("#wiz-step-3 .wiz-strategy-grid");
+    if (bar && grid && grid.parentNode) grid.parentNode.insertBefore(bar, grid);
+  }
+
+  function placeBinottoPreGpBar(stage) {
+    const bar = document.getElementById("binotto-pregp-bar");
+    const slot = document.getElementById("lb-pregp-slot");
+    const isBin = gameMode === "binotto" && binotto && binotto.active;
+    if (bar && slot && stage === "strategy" && isBin && mpSession.role === "host") {
+      slot.appendChild(bar);
+      renderBinottoPreGpBar();
+    } else {
+      returnBinottoPreGpBar();
     }
   }
 
-  if (btnMpTop) btnMpTop.onclick = () => { if (mpModal) { updateMpBadges(); mpModal.classList.remove("hidden"); } };
-  if (btnMpWiz) btnMpWiz.onclick = () => { if (mpModal) { updateMpBadges(); mpModal.classList.remove("hidden"); } };
-  if (btnMpClose) btnMpClose.onclick = () => { if (mpModal) mpModal.classList.add("hidden"); };
+  function persistLobby() {
+    try {
+      if (mpSession.role === "none" || !lobbyRoomCode) {
+        sessionStorage.removeItem(LOBBY_SESSION_KEY);
+        return;
+      }
+      const data = { role: mpSession.role, code: lobbyRoomCode, savedAt: Date.now() };
+      if (mpSession.role === "host" && lobby.core) {
+        const snap = lobby.core.snap();
+        const chkT34El = document.getElementById("chk-t34-mode");
+        data.core = lobby.core.serialize();
+        data.stage = snap ? snap.stage : "room";
+        data.gameMode = gameMode;
+        data.seasonLen = binottoSeasonLen;
+        data.t34 = !!(chkT34El && chkT34El.checked);
+        // Finished race: the next round is what a reload must resume (season end starts fresh)
+        let career = champ;
+        if (career && data.stage === "results") {
+          const last = career.roundIdx >= getActiveCalendarCircuits().length - 1;
+          career = last ? null : { ...career, roundIdx: career.roundIdx + 1 };
+        }
+        data.champ = career;
+        data.circuitId = currentCircuit.id;
+        data.selectedTeamId = selectedTeamId;
+        data.pendingForecast = pendingForecast;
+      }
+      sessionStorage.setItem(LOBBY_SESSION_KEY, JSON.stringify(data));
+    } catch (_) {}
+  }
 
-  document.querySelectorAll("#mp-role-mode .bcb-pill").forEach((pill) => {
-    pill.onclick = () => {
-      document.querySelectorAll("#mp-role-mode .bcb-pill").forEach((p) => p.classList.remove("active"));
-      pill.classList.add("active");
-      mpSession.mpMode = pill.dataset.mpmode === "coop" ? "coop" : "rivals";
+  function requestFullSync() {
+    const now = Date.now();
+    if (!lobbyConnected() || now - lastNeedSyncAt < 1000) return;
+    lastNeedSyncAt = now;
+    FMNet2P.send({ type: "NEED_FULL_SYNC" });
+  }
+
+  // Guest keeps up with the host when a snapshot says the race moved on
+  let guestStaleSince = 0;
+  function followHostTick() {
+    if (mpSession.role !== "guest" || !lobby.core) return;
+    const snap = lobby.core.snap();
+    if (!snap) return;
+    const now = Date.now();
+    const ep = snap.ep;
+
+    // The host is back in the lobby: the race this guest still holds is over (wait out late snapshots)
+    const stale = ["circuit", "teams", "strategy"].includes(snap.stage) && raceInProgress();
+    guestStaleSince = stale ? (guestStaleSince || now) : 0;
+    if (stale && now - guestStaleSince > 3000) abandonRace();
+
+    const mismatchRace = snap.stage === "race" && (!state || state.syncEpoch !== ep);
+    guestFollowSince = mismatchRace ? (guestFollowSince || now) : 0;
+    if (mismatchRace && now - guestFollowSince > 1500) requestFullSync();
+
+    const mismatchResults = snap.stage === "results" && lobby.dismissedEp !== ep &&
+      (!state || state.syncEpoch !== ep || lobby.resultsEp !== ep);
+    guestResultsSince = mismatchResults ? (guestResultsSince || now) : 0;
+    if (mismatchResults && now - guestResultsSince > 1500) requestFullSync();
+
+    if (snap.stage !== "race" && snap.stage !== "results") {
+      const raceOnScreen = setupModal.classList.contains("hidden");
+      if (snap.stage === "grid" || snap.ver <= lobby.raceVer) return;
+      if (state && state.phase !== "FINISHED" && raceOnScreen) {
+        openSetup(false);
+        lobbyOpen();
+        lobbyToast("El anfitrión terminó la carrera", "info");
+      } else if (resultsModal && !resultsModal.classList.contains("hidden") && window.FMLobbyUI) {
+        FMLobbyUI.resultsNote("El anfitrión ya está en la sala");
+      }
+    }
+  }
+
+  function onLobbyChange(why) {
+    const core = lobby.core;
+    if (!core) return;
+    if (why === "closed" || why === "full") {
+      lobbyToast(why === "full" ? "La sala ya está llena" : "El anfitrión cerró la sala", "warn");
+      leaveRoom(false);
+      return;
+    }
+    const snap = core.snap();
+    if (!snap) return;
+
+    if (mpSession.role === "host") {
+      const prevGuestMy = JSON.stringify(guestMyTeamConfig);
+      guestMyTeamConfig = snap.guest.myTeam || null;
+      if (JSON.stringify(guestMyTeamConfig) !== prevGuestMy) rebuildActiveTeamsGrid();
+      mpSession.guestTeamId = snap.guest.teamId || null;
+      if (mpSession.mpMode !== snap.mpMode) {
+        mpSession.mpMode = snap.mpMode;
+        if (window.FMNet2P) FMNet2P.setMpMode(snap.mpMode);
+      }
+      if (snap.guest.again && state && snap.guest.again === state.syncEpoch &&
+          resultsModal && !resultsModal.classList.contains("hidden") && window.FMLobbyUI) {
+        FMLobbyUI.resultsNote("🟢 Tu amigo quiere seguir");
+      }
+      placeBinottoPreGpBar(snap.stage);
+    } else if (mpSession.role === "guest") {
+      const before = JSON.stringify([remoteHostMyTeamConfig, guestMyTeamConfig]);
+      gameMode = snap.gameMode || gameMode;
+      mpSession.mpMode = snap.mpMode;
+      binottoSeasonLen = snap.seasonLen || binottoSeasonLen;
+      if (snap.host.teamId) selectedTeamId = snap.host.teamId;
+      mpSession.guestTeamId = snap.guest.teamId || null;
+      remoteHostMyTeamConfig = snap.host.myTeam || null;
+      guestMyTeamConfig = snap.guest.myTeam || null;
+      if (snap.circuitId && snap.circuitId !== currentCircuit.id && snap.stage !== "race" && snap.stage !== "results") {
+        const c = CIRCUITS.find((x) => x.id === snap.circuitId);
+        if (c) setCircuit(c);
+      }
+      if (JSON.stringify([remoteHostMyTeamConfig, guestMyTeamConfig]) !== before) rebuildActiveTeamsGrid();
+      const ownTeam = TEAMS.find((t) => t.id === (snap.mpMode === "coop" ? snap.host.teamId : snap.guest.teamId));
+      if (ownTeam) document.documentElement.style.setProperty("--team-accent", ownTeam.color);
+    }
+
+    if (why && why.indexOf("react:") === 0 && window.FMLobbyUI) {
+      FMLobbyUI.showReaction(Number(why.slice(6)), false);
+    } else if (why === "reject:team_taken") {
+      lobbyToast("Esa escudería ya la tomó tu rival", "warn");
+    } else if (why === "reject:bad_team") {
+      lobbyToast("Esa escudería no está disponible", "warn");
+    }
+
+    if (mpSession.role === "guest") followHostTick();
+    persistLobby();
+    renderLobby();
+  }
+
+  // Host: race started from the lobby countdown
+  function startLobbyRace() {
+    if (!lobby.core || mpSession.role !== "host" || !lobbyConnected()) return;
+    const full = lobby.core.full();
+    const snap = lobby.core.snap();
+    driverPlans = JSON.parse(JSON.stringify(full.host.plans || [null, null]));
+    guestPlansNet = JSON.parse(JSON.stringify((snap && snap.guest.plans) || [null, null]));
+    lobbyClose();
+    launchRace();
+    lobby.core.raceStarted(state.syncEpoch);
+  }
+
+  function raceInProgress() {
+    return !!(state && ["RACING", "LIGHTS", "QUALY", "RED_FLAG"].includes(state.phase));
+  }
+
+  // A race left behind the menu must not keep simulating, open results or award points
+  function abandonRace() {
+    clearQualyTimers();
+    if (lightsInterval) { clearInterval(lightsInterval); lightsInterval = null; }
+    if (lightsTimeout) { clearTimeout(lightsTimeout); lightsTimeout = null; }
+    if (state && state.phase !== "FINISHED") state.phase = "ABANDONED";
+    [resultsModal, redflagModal, pauseModal, liveStrategyModal].forEach((m) => { if (m) m.classList.add("hidden"); });
+  }
+
+  function confirmLeaveSoloRace() {
+    if (!raceInProgress() || !setupModal.classList.contains("hidden")) return true;
+    return window.confirm("Hay una carrera en curso y se perderá. ¿Continuar?");
+  }
+
+  function createRoom(code = null, data = null) {
+    if (!window.FMLobbyCore || !window.FMNet2P) {
+      lobbyToast("La sala 2J no está disponible en este navegador", "warn");
+      return;
+    }
+    if (mpSession.role !== "none") {
+      lobbyToast("Ya estás en una sala", "warn");
+      return;
+    }
+    const restore = data && data.core ? data.core : null;
+    if (!restore) {
+      if (!confirmLeaveSoloRace()) return;
+      abandonRace();
+      openSetup(false);
+    }
+    lobby.prev = { gameMode, selectedTeamId, binottoSeasonLen };
+    mpSession.role = "host";
+    lobby.core = FMLobbyCore.createHost({
+      send: (m) => FMNet2P.send(m),
+      change: onLobbyChange,
+      log: lobbyLog,
+      launch: () => startLobbyRace(),
+      now: () => Date.now(),
+      teamExists: (id) => TEAMS.some((t) => t.id === id),
+      totalLaps: () => currentCircuit.totalLaps,
+      makeForecast: () => lobbyMakeForecast(),
+      restore,
+    });
+    if (!restore) {
+      const chkT34El = document.getElementById("chk-t34-mode");
+      const calIdx = getActiveCalendarCircuits().indexOf(currentCircuit);
+      if (gameMode === "single" && calIdx >= 0) selectedCircuitIdx = calIdx;
+      lobby.core.setMpMode(mpSession.mpMode);
+      lobby.core.setFormat({
+        gameMode,
+        seasonLen: binottoSeasonLen,
+        t34: !!(chkT34El && chkT34El.checked),
+        circuitId: lobbyCalendarCircuitId(),
+      });
+      if (myTeamConfig && myTeamConfig.enabled) lobby.core.setMyTeam(myTeamConfig);
+    }
+    mpSession.mpMode = lobby.core.snap().mpMode;
+    lobbyRoomCode = code || null;
+    FMNet2P.hostRoom(mpSession.mpMode, onNetEvent, { code: code || undefined });
+    persistLobby();
+    renderLobby();
+  }
+
+  function joinRoom(raw) {
+    if (!window.FMLobbyCore || !window.FMNet2P) {
+      lobbyToast("La sala 2J no está disponible en este navegador", "warn");
+      return;
+    }
+    if (mpSession.role !== "none") {
+      lobbyToast("Ya estás en una sala", "warn");
+      return;
+    }
+    const clean = String(raw || "").toUpperCase().replace(/^FM-/, "").replace(/[^A-Z0-9]/g, "");
+    if (clean.length !== 4) {
+      lobbyToast("El código de sala debe tener 4 caracteres", "warn");
+      return;
+    }
+    if (!confirmLeaveSoloRace()) return;
+    abandonRace();
+    openSetup(false);
+    lobby.prev = { gameMode, selectedTeamId, binottoSeasonLen };
+    mpSession.role = "guest";
+    lobby.core = FMLobbyCore.createGuest({
+      send: (m) => FMNet2P.send(m),
+      change: onLobbyChange,
+      log: lobbyLog,
+      now: () => Date.now(),
+    });
+    lobbyRoomCode = clean;
+    FMNet2P.joinRoom(clean, onNetEvent);
+    persistLobby();
+    renderLobby();
+  }
+
+  function leaveRoom(notify = true) {
+    const core = lobby.core;
+    if (core && notify) {
+      try {
+        if (mpSession.role === "guest") core.leave();
+        else core.close();
+      } catch (_) {}
+    }
+    setTimeout(() => {
+      if (window.FMNet2P && mpSession.role === "none") FMNet2P.disconnect();
+    }, 150);
+
+    mpSession.role = "none";
+    lobby.core = null;
+    lobbyRoomCode = null;
+    remoteHostMyTeamConfig = null;
+    guestMyTeamConfig = null;
+    guestPlansNet = [null, null];
+    try { sessionStorage.removeItem(LOBBY_SESSION_KEY); } catch (_) {}
+    returnBinottoPreGpBar();
+    if (lobby.prev) {
+      gameMode = lobby.prev.gameMode;
+      selectedTeamId = lobby.prev.selectedTeamId;
+      binottoSeasonLen = lobby.prev.binottoSeasonLen;
+    }
+    abandonRace();
+    lobby.prev = null;
+    lobby.target = null;
+    lobby.lines = [];
+    lobby.dismissedEp = null;
+    lobby.resultsEp = null;
+    guestFollowSince = 0;
+    guestResultsSince = 0;
+    document.querySelectorAll("#mode-picks .m-btn").forEach((b) => b.classList.toggle("active", b.dataset.mode === gameMode));
+    rebuildActiveTeamsGrid();
+    openSetup(false);
+    lobbyClose();
+    updateMpHud();
+  }
+
+  // Host-side format changes go through the existing mode/seasonLen/T-34 controls
+  function lobbyApplyFormat(patch) {
+    if (mpSession.role !== "host" || !lobby.core || !patch) return;
+    if (patch.gameMode) {
+      const b = document.querySelector(`#mode-picks .m-btn[data-mode="${patch.gameMode}"]`);
+      if (b) b.click();
+    }
+    if (patch.seasonLen) {
+      const p = document.querySelector(`#binotto-len-picks .bcb-pill[data-len="${Number(patch.seasonLen)}"]`);
+      if (p) p.click();
+    }
+    if (typeof patch.t34 === "boolean") {
+      const chk = document.getElementById("chk-t34-mode");
+      if (chk) {
+        chk.checked = patch.t34;
+        if (chk.onchange) chk.onchange();
+      }
+    }
+    const chkT34El = document.getElementById("chk-t34-mode");
+    lobby.core.setFormat({
+      gameMode,
+      seasonLen: binottoSeasonLen,
+      t34: !!(chkT34El && chkT34El.checked),
+      circuitId: lobbyCalendarCircuitId(),
+    });
+  }
+
+  const lobbyActions = {
+    create: () => createRoom(),
+    join: (code) => joinRoom(code),
+    leave: () => { if (mpSession.role !== "none") leaveRoom(true); },
+    setMpMode: (m) => {
+      if (mpSession.role !== "none" && mpSession.role !== "host") return;
+      mpSession.mpMode = m === "coop" ? "coop" : "rivals";
+      if (lobby.core && mpSession.role === "host") lobby.core.setMpMode(mpSession.mpMode);
       if (window.FMNet2P) FMNet2P.setMpMode(mpSession.mpMode);
-      if (mpSession.role === "host" && window.FMNet2P && FMNet2P.getState().connected) {
-        FMNet2P.send({
-          type: "WELCOME",
-          mpMode: mpSession.mpMode,
-          gameMode,
-          circuitId: currentCircuit.id,
-          hostTeamId: selectedTeamId,
-          myTeamConfig: myTeamConfig && myTeamConfig.enabled ? myTeamConfig : null,
-        });
+    },
+    getMpMode: () => mpSession.mpMode,
+    setFormat: (patch) => lobbyApplyFormat(patch),
+    setCircuit: (id) => {
+      if (mpSession.role !== "host" || !lobby.core) return;
+      const cal = getActiveCalendarCircuits();
+      const c = cal.find((x) => x.id === id) || CIRCUITS.find((x) => x.id === id);
+      if (!c) return;
+      const idx = cal.indexOf(c);
+      if (idx >= 0) selectedCircuitIdx = idx;
+      cachedCircuitWeather = { circuitId: null, actual: null };
+      setCircuit(c);
+      lobby.core.setCircuit(c.id);
+    },
+    confirmCircuit: () => { if (lobby.core) lobby.core.confirmCircuit(); },
+    back: () => { if (lobby.core) lobby.core.back(); },
+    pickTeam: (id) => {
+      if (!lobby.core) return;
+      if (mpSession.role === "host") {
+        const cfg = id === "myteam_p1" && myTeamConfig && myTeamConfig.enabled ? myTeamConfig : null;
+        if (lobby.core.pickTeam(id, cfg)) {
+          selectedTeamId = id;
+          const t = TEAMS.find((x) => x.id === id);
+          if (t) document.documentElement.style.setProperty("--team-accent", t.color);
+        }
+      } else if (mpSession.role === "guest") {
+        const snap = lobby.core.snap();
+        if (snap && snap.stage === "teams") lobby.core.pickTeam(id);
+        else {
+          lobby.core.setFav(id);
+          renderLobby();
+        }
       }
-    };
-  });
+    },
+    openMyTeam: () => openMyTeamModal(mpSession.role === "guest"),
+    setReady: (b) => { if (lobby.core) lobby.core.setReady(!!b); },
+    setPlans: (plans) => { if (lobby.core) lobby.core.setPlans(plans); },
+    react: (i) => {
+      if (!lobby.core) return;
+      lobby.core.react(i);
+      if (window.FMLobbyUI) FMLobbyUI.showReaction(i, true);
+    },
+    resumeSaved: (kind) => {
+      const btn = document.getElementById(kind === "binotto" ? "btn-resume-binotto" : "btn-resume-champ");
+      if (btn) btn.click();
+    },
+    savedInfo: () => {
+      const champSaved = loadChampionshipState();
+      const binSaved = loadBinottoState();
+      const nameOf = (id) => {
+        const t = BASE_TEAMS.find((x) => x.id === id);
+        return t ? t.name : (id || "—");
+      };
+      return {
+        championship: champSaved
+          ? `${nameOf(champSaved.selectedTeamId)} · Ronda ${champSaved.champ.roundIdx + 1}/${CIRCUITS.length}`
+          : null,
+        binotto: binSaved
+          ? `${nameOf(binSaved.selectedTeamId)} · Temp ${binSaved.binotto.season || 1} · Ronda ${binSaved.binotto.roundIdx + 1}/${binSaved.binotto.calendarIds.length}`
+          : null,
+      };
+    },
+    openFactory: () => openFactoryModal(),
+    closeToGame: () => lobbyClose(),
+    teams: () => TEAMS,
+    circuits: () => getActiveCalendarCircuits(),
+    circuit: (id) => CIRCUITS.find((c) => c.id === id) || null,
+    miniSvg: (points) => buildMiniCircuitSVG(points),
+    traitBadges: (traits) => formatTraitBadges(traits),
+    drawWeather: (cv, fc, laps) => FMPlanner.drawWeatherChart(cv, fc, laps, 0, false),
+  };
 
-  if (btnMpHost) {
-    btnMpHost.onclick = () => {
-      if (!window.FMNet2P) {
-        appendMpLog("❌ Módulo FMNet2P no disponible.");
-        return;
-      }
-      mpSession.role = "host";
-      if (mpGuestTeamWrap) mpGuestTeamWrap.classList.add("hidden");
-      appendMpLog("⏳ Generando código de sala P2P...");
-      FMNet2P.hostRoom(mpSession.mpMode, handleNetEvent);
-      updateMpBadges();
-    };
+  function onNetEvent(evt) {
+    if (!evt) return;
+    if (evt.type === "code") {
+      lobbyRoomCode = evt.roomCode || lobbyRoomCode;
+      lobbyLine("📡 Sala creada. Comparte el código con tu amigo.");
+      persistLobby();
+    } else if (evt.type === "connected") {
+      if (lobby.core) lobby.core.setConnected(true);
+      lobbyLine(mpSession.role === "host" ? "🔗 Invitado conectado" : "🔗 Conectado al anfitrión");
+    } else if (evt.type === "disconnected") {
+      if (lobby.core) lobby.core.setConnected(false);
+      lobbyLine("⚠️ Conexión P2P cerrada");
+    } else if (evt.type === "error") {
+      lobbyLine("❌ " + (evt.message || "Error P2P"));
+    } else if (evt.type === "data") {
+      handleNetMessage(evt.payload);
+    }
+    renderLobby();
+    updateMpHud();
   }
 
-  if (btnMpCopy) {
-    btnMpCopy.onclick = () => {
-      const code = mpHostCodeEl ? mpHostCodeEl.textContent.trim() : "";
-      if (!code || code === "—" || code === "---") return;
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(code).then(() => {
-          appendMpLog(`📋 Código ${code} copiado al portapapeles.`);
-        }).catch(() => {});
-      }
-    };
-  }
+  // Reopen a room saved in this tab (3 h max)
+  function restoreLobbySession() {
+    let data = null;
+    try { data = JSON.parse(sessionStorage.getItem(LOBBY_SESSION_KEY) || "null"); } catch (_) { data = null; }
+    if (!data || typeof data.code !== "string" || typeof data.savedAt !== "number" ||
+        Date.now() - data.savedAt > LOBBY_SESSION_MAX_AGE_MS) {
+      try { sessionStorage.removeItem(LOBBY_SESSION_KEY); } catch (_) {}
+      return;
+    }
+    if (!window.FMLobbyCore || !window.FMNet2P) return;
+    if (data.role === "guest") {
+      joinRoom(data.code);
+      lobbyOpen();
+      return;
+    }
+    if (data.role !== "host") return;
 
-  if (btnMpJoin) {
-    btnMpJoin.onclick = () => {
-      if (!window.FMNet2P) {
-        appendMpLog("❌ Módulo FMNet2P no disponible.");
-        return;
-      }
-      const raw = mpJoinInput ? mpJoinInput.value : "";
-      mpSession.role = "guest";
-      appendMpLog(`⏳ Conectando a sala ${raw}...`);
-      FMNet2P.joinRoom(raw, handleNetEvent);
-      updateMpBadges();
-    };
-  }
+    if (["single", "championship", "binotto"].indexOf(data.gameMode) !== -1) gameMode = data.gameMode;
+    binottoSeasonLen = Number(data.seasonLen) || binottoSeasonLen;
+    selectedTeamId = data.selectedTeamId || selectedTeamId;
+    const chkT34El = document.getElementById("chk-t34-mode");
+    if (chkT34El) chkT34El.checked = !!data.t34;
+    document.querySelectorAll("#mode-picks .m-btn").forEach((b) => b.classList.toggle("active", b.dataset.mode === gameMode));
+    document.querySelectorAll("#binotto-len-picks .bcb-pill").forEach((p) => p.classList.toggle("active", Number(p.dataset.len) === binottoSeasonLen));
+    const cir = CIRCUITS.find((c) => c.id === data.circuitId);
+    if (cir) {
+      setCircuit(cir);
+      selectedCircuitIdx = gameMode === "single" ? Math.max(0, CIRCUITS.indexOf(cir)) : 0;
+    }
+    rebuildActiveTeamsGrid();
+    pendingForecast = data.pendingForecast || null;
+    createRoom(data.code, data);
 
-  if (mpGuestTeamSelect) {
-    mpGuestTeamSelect.onchange = () => {
-      mpSession.guestTeamId = mpGuestTeamSelect.value;
-      if (window.FMNet2P && FMNet2P.getState().connected) {
-        FMNet2P.send({
-          type: "GUEST_CONFIG",
-          guestTeamId: mpSession.guestTeamId,
-          guestMyTeam: mpSession.guestTeamId === "myteam_p2" && guestMyTeamConfig && guestMyTeamConfig.enabled ? guestMyTeamConfig : null,
-        });
-      }
-    };
-  }
-
-  if (btnMpGuestMyTeam) {
-    btnMpGuestMyTeam.onclick = () => openMyTeamModal(true);
-  }
-
-  if (btnMpDisconnect) {
-    btnMpDisconnect.onclick = () => {
-      if (window.FMNet2P) FMNet2P.disconnect();
-      mpSession.role = "none";
-      remoteHostMyTeamConfig = null;
-      guestMyTeamConfig = null;
+    const stage = data.stage;
+    if (lobby.core && stage !== "room" && stage !== "circuit" && data.champ && gameMode !== "single") {
+      champ = data.champ;
+      binotto = gameMode === "binotto" ? data.champ : null;
+      if (binotto) binotto.active = true;
       rebuildActiveTeamsGrid();
-      if (mpHostCodeEl) mpHostCodeEl.textContent = "—";
-      if (mpGuestTeamWrap) mpGuestTeamWrap.classList.add("hidden");
-      appendMpLog("🔌 Desconectado de la sala 2P.");
-      updateMpBadges();
-    };
+      btnStandings.classList.remove("hidden");
+      openSetup(true);
+    } else if (lobby.core && ["strategy", "grid", "race", "results"].includes(stage)) {
+      lobby.core.returnTo("strategy", { round: null, teamsLocked: false, circuitId: currentCircuit.id, gameMode, seasonLen: binottoSeasonLen, hostTeamId: selectedTeamId });
+    }
+    lobbyOpen();
   }
+
+  if (btnMpTop) btnMpTop.onclick = () => lobbyOpen();
+  if (btnMpWiz) btnMpWiz.onclick = () => lobbyOpen();
 
   elTiming.addEventListener("click", (e) => {
     const row = e.target.closest(".t-row[data-car-id]");
@@ -5712,9 +6204,6 @@
 
   // Keep-alive tick when Host alt-tabs (browsers pause requestAnimationFrame on hidden tabs)
   setInterval(() => {
-    if (mpSession.role === "host" || mpSession.role === "guest") {
-      updateMpBadges();
-    }
     if (typeof document === "undefined" || !document.hidden) return;
     if (mpSession.role !== "host" || !window.FMNet2P || !FMNet2P.getState().connected || !state) return;
     if (state.phase === "RACING" && !state.paused && speedMult > 0) {
@@ -5728,10 +6217,22 @@
   }, 100);
 
   rebuildActiveTeamsGrid();
-  updateMpBadges();
+  updateMpHud();
   resizeCanvas();
   setViewMode(window.THREE && window.FMView3D ? "3d" : "2d");
   if (window.FMNet2P) fmLog("attachNet", window.FMNet2P);
+  if (window.FMLobbyUI) FMLobbyUI.init(lobbyActions);
   openSetup(false);
+  restoreLobbySession();
+  setInterval(() => {
+    if (lobby.core) {
+      const silentMs = lobbyNet().lastRxAgoMs;
+      if (mpSession.role === "host" && silentMs !== null && silentMs > 3000) lobby.core.guestSilent();
+      lobby.core.tick();
+    }
+    if (window.FMLobbyUI) FMLobbyUI.renderConn(lobbyNet());
+    updateMpHud();
+    followHostTick();
+  }, 250);
   requestAnimationFrame(loop);
 })();
