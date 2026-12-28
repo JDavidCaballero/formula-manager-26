@@ -16,7 +16,7 @@
   const MAX_LAP_LOOSE = 200;
   const BANNED_KEYS = new Set(["__proto__", "constructor", "prototype"]);
   const GAME_MODES = ["single", "career"];
-  const PV = 3; // protocol version: snapshots and guest messages with another pv are ignored
+  const PV = 4; // protocol version: snapshots and guest messages with another pv are ignored
   const REJECT_REASONS = ["team_taken", "bad_team"];
   const PHASES = ["LIGHTS", "QUALY", "RACING", "RED_FLAG", "FINISHED", "ABANDONED"];
   const PIT_STATES = ["TRACK", "PIT_IN", "PIT_BOX", "PIT_OUT", "PIT", "BOX"];
@@ -44,6 +44,12 @@
   function sanitizeDecisionField(d) {
     const R = race();
     return R && typeof R.sanitizeDecision === "function" ? R.sanitizeDecision(d) : null;
+  }
+
+  // Power-unit live state via race.js; null when invalid or race.js is missing.
+  function sanitizePuField(p) {
+    const R = race();
+    return R && typeof R.sanitizePuLive === "function" ? R.sanitizePuLive(p) : null;
   }
 
   function defaultCfg() {
@@ -517,6 +523,7 @@
             num(t[22], 0, 10, 0), // defendCd
             int(t[23], 0, 3, 0), // 0 none, 1 easing, 2 limp, 3 slipping
             num(t[24], 0, 3600, 0), // fiaTimePenalty
+            int(t[25], -1, 1, 0), // ersFlow
           ]
         : []),
     ];
@@ -534,8 +541,18 @@
     put(m, "scTimer", num(m.scTimer, 0, 3600, undefined));
     put(m, "guestT34Ammo", int(m.guestT34Ammo, 0, 99, undefined));
     if (m.gdec !== undefined) m.gdec = sanitizeDecisionField(m.gdec);
+    if (m.pu !== undefined) m.pu = (Array.isArray(m.pu) ? m.pu : [])
+      .filter((p) => Array.isArray(p) && isId(p[0]))
+      .slice(0, 4)
+      .map((p) => [p[0], oneOf(p[1], ["save", "std", "max"], "std"), p[2] === 1 ? 1 : 0, ...[0, 1, 2, 3, 4, 5].map((i) => num(p[3 + i], 0, 100, 0))]);
+    if (m.rq !== undefined) m.rq = (Array.isArray(m.rq) ? m.rq : []).filter(isId).slice(0, 4);
     put(m, "gOil", int(m.gOil, 0, 1, undefined));
     put(m, "oilN", int(m.oilN, 0, 14, undefined));
+    if (m.oilP !== undefined) m.oilP = (Array.isArray(m.oilP) ? m.oilP : [])
+      .filter((p) => Array.isArray(p) && p.length === 2 && typeof p[0] === "number" && typeof p[1] === "number" &&
+        isFinite(p[0]) && isFinite(p[1]) && p[0] >= 0 && p[0] <= 1 && p[1] >= -12 && p[1] <= 12)
+      .slice(0, 14)
+      .map((p) => [p[0], p[1]]);
     put(m, "tail", boolOr(m.tail));
     put(m, "hadRain", boolOr(m.hadRain));
     if (m.used !== undefined) m.used = (Array.isArray(m.used) ? m.used : [])
@@ -581,6 +598,11 @@
     for (const k of ["_qCls1", "_qCls2", "_qCls3"]) out[k] = oneOf(c[k], ["s-purple", "s-green", "s-yellow"], "s-yellow");
     out.traits = Array.isArray(c.traits) ? c.traits.filter((t) => isId(t)) : [];
     out.plan = isObj(c.plan) ? sanitizeOnePlan(c.plan, MAX_LAP_LOOSE, null) : null;
+    out.gpen = int(c.gpen, 0, 99, 0);
+    out.retired = c.retired === true;
+    out.pu = sanitizePuField(c.pu);
+    out.qRisk = oneOf(c.qRisk, ["safe", "normal", "limit"], "normal");
+    out._qErr = c._qErr === true;
     return out;
   }
 
@@ -629,6 +651,7 @@
     put(m, "raceTime", num(m.raceTime, 0, 36000, undefined));
     put(m, "phase", oneOf(m.phase, PHASES, undefined));
     put(m, "reverseTop8", boolOr(m.reverseTop8));
+    put(m, "qPick", int(m.qPick, 0, 30, 0));
     put(m, "t34Enabled", boolOr(m.t34Enabled));
     put(m, "gameMode", oneOf(m.gameMode, GAME_MODES, "single"));
     m.extras = rulesCall("sanitizeExtras", m.extras, {});
@@ -671,6 +694,7 @@
       dnf: r.dnf === true,
       dsq: r.dsq === true,
       dnfReason: cleanText(r.dnfReason, 60),
+      retired: r.retired === true,
       finishTime: num(r.finishTime, 0, 36000, 0),
       finished: r.finished === true,
       pitCount: int(r.pitCount, 0, 99, 0),

@@ -4,7 +4,9 @@
 
   const ID_RE = /^[A-Za-z0-9_\-]{1,40}$/;
   const TIRE_KEYS = ["S", "M", "H", "I", "W"];
-  const KINDS = ["box", "engine", "limits", "swap"];
+  const KINDS = ["box", "engine", "limits", "swap", "retire"];
+  const PART_NAME = ["Motor", "Turbo", "Híbrido", "Batería", "Electrónica", "Caja"];
+  const PU_MODES = ["save", "std", "max"];
   const WHYS = ["plan", "undercut", "sc", "vsc", "rainSoon", "rainNow", "dry", "worn"];
   const TIRE_NAME = { S: "Blando", M: "Medio", H: "Duro", I: "Intermedio", W: "Lluvia" };
   const WET_LIMIT = 0.25;
@@ -51,6 +53,14 @@
     DEC_SEC: 12,
     DEC_GAP_LAPS: 0.35,
     TAIL_LAPS: 1.3,
+    PU_MODE: Object.freeze({
+      save: Object.freeze({ spd: 0.995, wear: 0.6, risk: 0.5 }),
+      std: Object.freeze({ spd: 1, wear: 1, risk: 1 }),
+      max: Object.freeze({ spd: 1.003, wear: 1.5, risk: 1.8 }),
+    }),
+    PU_PACE: Object.freeze({ push: 1.25, normal: 1, save: 0.8 }),
+    PU_SC: 0.4,
+    PU_ATTACK: 1.35,
   });
 
   const isObj = (x) => x !== null && typeof x === "object" && !Array.isArray(x);
@@ -110,12 +120,28 @@
   }
 
   function decisionText(d, name) {
+    if (d.kind === "retire") {
+      return {
+        title: `Retirada · ${name}`,
+        text: `Vas P${d.pos}, lejos de los puntos, y ${PART_NAME[d.part] || "una pieza"} está al ${Math.round(d.n)}%. Retirarte guarda piezas para el próximo GP.`,
+        a: "Retirar el auto",
+        b: "Seguir",
+      };
+    }
     const title = `${d.kind === "box" ? "Box" : d.kind === "engine" ? "Motor caliente" : d.kind === "limits" ? "Límites de pista" : "Orden de equipo"} · ${name}`;
     const tireName = TIRE_NAME[d.tire] || d.tire;
     const tail = ` Saldrías P${d.pos} (-${d.loss} s).`;
     if (d.kind === "box") {
       const why = (WHY_TEXT[d.why] || "").replace("{other}", d.other || "el rival");
       return { title, text: `${why}${tail}`, a: `Box: ${tireName}`, b: "Seguir fuera" };
+    }
+    if (d.kind === "engine" && d.part >= 0) {
+      return {
+        title: `${PART_NAME[d.part]} al límite · ${name}`,
+        text: `${PART_NAME[d.part]} al ${Math.round(d.n)}%. Aflojar una vuelta cuesta cerca de 1 s. Si sigues, puede perder potencia y dañarse más.`,
+        a: "Aflojar",
+        b: "Seguir a fondo",
+      };
     }
     if (d.kind === "engine") {
       return {
@@ -155,7 +181,17 @@
       n: numIn(d.n, 0, 999, 0),
       other: typeof d.other === "string" ? d.other.replace(/[^\p{L}\p{N} _.-]/gu, "").slice(0, 12) : "",
       left: numIn(d.left, 0, 60, 0),
+      part: intIn(d.part, -1, 5, -1),
     };
+  }
+
+  // Live power-unit state: six health values, six spare values and the engine mode.
+  function sanitizePuLive(o) {
+    if (!isObj(o) || !Array.isArray(o.h) || o.h.length !== 6 || !o.h.every((x) => typeof x === "number" && isFinite(x))) return null;
+    const h = o.h.map((x) => numIn(x, 0, 100, 0));
+    const s = Array.isArray(o.s) && o.s.length === 6 && o.s.every((x) => typeof x === "number" && isFinite(x)) ? o.s.map((x) => numIn(x, 0, 100, 0)) : h.slice();
+    const mode = PU_MODES.includes(o.mode) ? o.mode : "std";
+    return { h, s, mode };
   }
 
   // Keeps only well-formed oil slicks (max 14).
@@ -168,7 +204,7 @@
       const prog = numIn(o.prog, -5, 500, null);
       const until = numIn(o.until, 0, 36000, null);
       if (prog === null || until === null || !Array.isArray(o.hit)) continue;
-      out.push({ id: o.id, teamId: o.teamId, prog, until, hit: o.hit.filter(idOk).slice(0, 30), slips: intIn(o.slips, 0, 9, 0) });
+      out.push({ id: o.id, teamId: o.teamId, prog, lat: numIn(o.lat, -12, 12, 0), until, hit: o.hit.filter(idOk).slice(0, 30), slips: intIn(o.slips, 0, 9, 0) });
     }
     return out;
   }
@@ -199,6 +235,44 @@
     { keys: "Esc", text: "Menú" },
   ];
 
+  // ERS: skill of the driver to manage the battery (0..1).
+  const clamp01 = (x) => Math.min(1, Math.max(0, x));
+  function ersSkill(c) {
+    return clamp01((c.racecraft * 0.5 + c.experience * 0.3 + c.paceStat * 0.2 - 60) / 38);
+  }
+  // Battery cap and regen from the battery (h[3]) and electronics (h[2]) health.
+  function ersCap(h) {
+    return h ? 100 - Math.max(0, 60 - h[3]) * 0.6 : 100;
+  }
+  function ersRegen(h) {
+    return h ? 1 - Math.max(0, 60 - h[2]) * 0.008 : 1;
+  }
+  // Automatic ERS: recharges in corners, spends on straights; keeps a target charge.
+  function ersAuto({ ers, corner, skill, fight, lapsRem, regen }) {
+    if (corner < 0.9) return { rate: (1.0 + 0.35 * skill) * regen * (ers > 75 ? 0.5 : 1), mult: 1 };
+    const target = lapsRem <= 0 ? 3 : fight ? 22 : 55;
+    const burn = ers <= 1 ? 0 : Math.min(2.4, Math.max(0, 0.35 + (ers - target) * 0.05));
+    return { rate: -burn, mult: 1 + Math.min(1.3, burn) * 0.011 * (0.8 + 0.25 * skill) };
+  }
+
+  // Qualifying: risk levels (time, error chance and tyre/part wear per lap).
+  const QRISK = Object.freeze({
+    safe: Object.freeze({ sec: 0.12, err: 0.01, wear: 0.03 }),
+    normal: Object.freeze({ sec: 0, err: 0.05, wear: 0.05 }),
+    limit: Object.freeze({ sec: -0.16, err: 0.15, wear: 0.08 }),
+  });
+  function qualyErr(c, risk, wet) {
+    const inexp = (100 - c.experience) / 100 * 0.25 * (risk === "limit" ? 1 : 0.3);
+    const moraleLow = c.managed ? Math.max(0, 60 - c.morale) / 100 * 0.3 : 0;
+    return Math.min(0.6, Math.max(0, QRISK[risk].err + inexp + moraleLow + (wet ? 0.04 : 0)));
+  }
+  // AI picks a risk from its appetite and a random draw u (0..1).
+  function aiQualyRisk(riskAppetite, u) {
+    if (u < 0.2) return "safe";
+    if (u > 0.85 - riskAppetite * 0.5) return "limit";
+    return "normal";
+  }
+
   const API = {
     K,
     wearPerLap,
@@ -210,6 +284,15 @@
     sanitizeOil,
     parseAnswer,
     aiRisk,
+    sanitizePuLive,
+    ersSkill,
+    ersCap,
+    ersRegen,
+    ersAuto,
+    QRISK,
+    qualyErr,
+    aiQualyRisk,
+    PART_NAME,
     KEYS,
   };
 

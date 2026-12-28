@@ -1434,7 +1434,13 @@
     const body = document.getElementById("info-body");
     document.getElementById("info-title").textContent = kind === "help" ? "Cómo se juega" : "Ajustes";
     if (kind === "help") FMMenus.help(body);
-    else FMMenus.settings(body, { sound: !!(window.FMAudio && !FMAudio.isMuted()), view: viewMode, startSpeed: prefs.startSpeed });
+    else FMMenus.settings(body, {
+      sound: !!(window.FMAudio && !FMAudio.isMuted()),
+      view: viewMode,
+      startSpeed: prefs.startSpeed,
+      volume: window.FMAudio ? FMAudio.getVolume() * 100 : 100,
+      engineVolume: window.FMAudio ? FMAudio.getEngineVolume() * 100 : 100,
+    });
     document.getElementById("info-modal").classList.remove("hidden");
   }
   document.getElementById("btn-info-close").onclick = () => document.getElementById("info-modal").classList.add("hidden");
@@ -1867,9 +1873,9 @@
         const carPerf = equal ? 88 : src.carPerf;
         const reliability = equal ? 88 : (src.reliability ?? 85);
         const morale = eff ? eff.morale : 80;
+        const puSet = mgmtOn() ? FMRules.puOf(champ, team.id, dIdx) : null;
         const armedAi = !sideOfCar({ teamId: team.id, driverIdx: dIdx }) &&
           (cannon === "total" || (cannon === "normal" && carPerf >= 92 && Math.random() < 0.16));
-        const qualiScore = carPerf * 0.62 + drv.pace * 0.38 + (Math.random() - 0.5) * 4.8;
         let tire = "M";
         if (isPlayer) {
           tire = driverPlans[dIdx] ? driverPlans[dIdx].startTire : "M";
@@ -1915,7 +1921,7 @@
           dsq: false,
           twoStopPenalty: false,
           gridPos: 1,
-          qualiScore,
+          qualiScore: 0, // set below, once the power unit exists
           progress: 0,
           lap: 1,
           lapStartTime: 0,
@@ -1957,12 +1963,22 @@
           aiPitLap: tire === "S" ? softPit + Math.floor(Math.random() * 2) : medPit + Math.floor(Math.random() * 2),
           lastAiDecisionLap: 0,
           ...newCarFields(),
+          pu: puSet ? { h: [...puSet.h], s: [...puSet.h], mode: "std" } : null,
+          gpen: puSet ? FMRules.puPlaces(puSet.pen) : 0,
         });
       });
     });
 
+    cars.forEach((c) => {
+      c.qualiScore = qualyScore(c);
+      c._qU1 = Math.random(); // error roll
+      c._qU2 = Math.random(); // error size and AI risk roll
+      c.qRisk = "normal";
+      c._qErr = false;
+    });
     cars.sort((a, b) => b.qualiScore - a.qualiScore);
     if (!startWithQualy && ruleOn("reverseTop8")) cars.splice(0, 8, ...cars.slice(0, 8).reverse());
+    if (!startWithQualy) applyGridPens(cars);
     cars.forEach((c, idx) => {
       c.gridPos = idx + 1;
       const row = Math.floor(idx / 2);
@@ -2018,6 +2034,7 @@
     startLogSession();
     logEvent("SESSION_START", null, { speed: speedMult, circuit: cir.id, mode: gameMode, cars: cars.length });
 
+    if (!ckpt && !startWithQualy) announceGridPens(cars);
     addRadio(cir.flag, `Parrilla en ${cir.name} (${cir.totalLaps}v · 25%). Pronóstico: ${wp.summary} (${wp.forecastPct}%).`);
     if (window.FMView3D) FMView3D.resetCars();
     document.querySelectorAll("#cam-pills .c-pill").forEach((x) => x.classList.toggle("active", x.dataset.cam === "orbit"));
@@ -2040,9 +2057,7 @@
         showLightsSequence();
       }
     } else if (startWithQualy) {
-      rollExpressQualyTimes(state.cars, cir);
-      sendRaceStartSync();
-      startExpressQualy(false);
+      startExpressQualy(false); // pick first (host), then the reveal
     } else {
       sendRaceStartSync();
       showLightsSequence();
@@ -2051,10 +2066,25 @@
   }
 
   // ===== MINI-QUALY EXPRESS Q3 (#qualy-modal) =====
+  // Qualifying order score: pace and car, minus power unit losses and ERS cap, plus some luck.
+  function qualyScore(c) {
+    const puLossNow = c.pu ? FMRules.puLoss(c.pu.h) : 0;
+    const effPace = c.paceStat + (c.managed ? ((c.morale - 70) / 30) * 2 : 0);
+    return (c.carPerf - puLossNow) * 0.62 + effPace * 0.38 - (100 - FMRace.ersCap(c.pu ? c.pu.h : null)) * 0.01 + (Math.random() - 0.5) * 4.8;
+  }
   function rollExpressQualyTimes(cars, cir) {
     const rawS1 = [], rawS2 = [], rawS3 = [];
+    const wet = !!state && state.weather >= WET_LIGHT;
     cars.forEach((c) => {
-      const qTime = cir.baseLapSec * 0.965 + (98 - c.qualiScore) * 0.14 + (Math.random() - 0.5) * 0.06;
+      if (typeof c._qU1 !== "number") c._qU1 = Math.random();
+      if (typeof c._qU2 !== "number") c._qU2 = Math.random();
+      const human = c.isPlayer || c.isRemoteHuman;
+      const risk = human ? (c.qRisk || "normal") : FMRace.aiQualyRisk(c.riskAppetite, (c._qU2 * 7.31) % 1);
+      c.qRisk = risk;
+      const error = c._qU1 < FMRace.qualyErr(c, risk, wet);
+      const qTime = cir.baseLapSec * 0.965 + (98 - c.qualiScore) * 0.14 + FMRace.QRISK[risk].sec + (error ? 0.5 + c._qU2 * 0.7 : 0);
+      c._qErr = error;
+      if (c.pu) for (let i = 0; i < 6; i++) c.pu.h[i] = Math.max(1, c.pu.h[i] - puRate(i) * FMRace.QRISK[risk].wear);
       const w1 = 0.31 + (Math.random() - 0.5) * 0.02;
       const w2 = 0.36 + (Math.random() - 0.5) * 0.02;
       const w3 = 1 - w1 - w2;
@@ -2081,10 +2111,141 @@
     });
   }
 
+  const qGridEl = () => document.getElementById("qualy-grid-list");
+  const QPICK_RISKS = ["safe", "normal", "limit"];
+  const QPICK_LABEL = { safe: "Segura", normal: "Normal", limit: "Al límite" };
+  // Host: opens the pick (12 s) and tells the guest through RACE_START_SYNC with qPick
+  function openQualyPick() {
+    state.phase = "QUALY";
+    state.qPick = { left: 12, host: false, guest: !state.cars.some((c) => c.isRemoteHuman) };
+    sendRaceStartSync();
+    startQualyPick();
+  }
+  function startQualyPick() {
+    clearQualyTimers();
+    const el = document.getElementById("qualy-pick");
+    const qTitle = document.getElementById("qualy-title");
+    if (!el) return;
+    if (qTitle && currentCircuit) qTitle.textContent = `${currentCircuit.flag} ${currentCircuit.gpName}`;
+    const qGrid = qGridEl();
+    if (qGrid) qGrid.classList.add("hidden");
+    const btnSkip = document.getElementById("btn-qualy-skip");
+    if (btnSkip) btnSkip.classList.add("hidden");
+    const btnLaunch = document.getElementById("btn-qualy-launch");
+    if (btnLaunch) btnLaunch.classList.add("hidden");
+    el.classList.remove("hidden");
+    el.onclick = onQualyPickClick;
+    qualyModal.classList.remove("hidden");
+    renderQualyPick();
+    qualyInterval = setInterval(() => {
+      const q = state && state.qPick;
+      if (!q || state.phase !== "QUALY") { clearQualyTimers(); return; }
+      q.endsAt ||= performance.now() + q.left * 1000;
+      q.left = Math.max(0, (q.endsAt - performance.now()) / 1000);
+      if (mpSession.role !== "guest") {
+        if (!state.cars.some((c) => c.isRemoteHuman)) q.guest = true; // guest left: counts as ready
+        if (q.left <= 0 || (q.host && q.guest)) { lockQualy(); return; }
+      }
+      // Only the seconds change here: a full redraw would lose clicks and focus
+      const go = el.querySelector(".qp-go");
+      if (go) go.textContent = qualyGoText(q);
+    }, 250);
+  }
+  const qualyLeaveBtn = document.getElementById("btn-qualy-leave");
+  new MutationObserver(() => qualyLeaveBtn.classList.toggle("hidden", mpSession.role !== "guest"))
+    .observe(qualyModal, { attributes: true, attributeFilter: ["class"] });
+  qualyLeaveBtn.onclick = () => {
+    clearQualyTimers();
+    qualyModal.classList.add("hidden");
+    leaveRoom(true);
+  };
+  const qualyGoText = (q) => `A pista (${Math.ceil(q.left)})`;
+  function renderQualyPick() {
+    const el = document.getElementById("qualy-pick");
+    const q = state && state.qPick;
+    if (!el || !q) return;
+    const isGuest = mpSession.role === "guest";
+    const ready = isGuest ? q.sent : q.host;
+    const wet = state.weather >= WET_LIGHT;
+    const rows = state.cars.filter((c) => c.isPlayer).map((c) => {
+      const chips = [];
+      if (c.managed) chips.push(`<span class="qp-chip">Moral ${Math.round(c.morale)}</span>`);
+      if (c.pu) chips.push(`<span class="qp-chip">Piezas ${Math.round(Math.min(...c.pu.h))}%</span>`);
+      const risks = QPICK_RISKS.map((r) => {
+        const err = Math.round(FMRace.qualyErr(c, r, wet) * 100);
+        const sec = FMRace.QRISK[r].sec;
+        const secTxt = r === "normal" ? "" : `${sec > 0 ? "+" : ""}${sec.toFixed(1).replace(".", ",")} s · `;
+        const sel = (c.qRisk || "normal") === r;
+        return `<button type="button" class="qp-risk qp-${r}${sel ? " is-sel" : ""}" data-car="${esc(c.id)}" data-risk="${r}" aria-pressed="${sel}"${ready ? " disabled" : ""}><b>${QPICK_LABEL[r]}</b><small>${secTxt}fallo ${err}%</small></button>`;
+      }).join("");
+      return `<div class="qp-row${c.isPlayer ? " is-player" : ""}">
+        <span class="q-bar" style="background:${esc(c.color)}"></span>
+        <div class="qp-info"><strong>${esc(c.code)}</strong> <small>${esc(c.name)}</small><div class="qp-chips">${chips.join("")}</div></div>
+        <div class="qp-risks">${risks}</div>
+      </div>`;
+    }).join("");
+    const waiting = ready && !(isGuest ? q.host : q.guest) ? "Esperando al otro jugador…" : "Elige la vuelta";
+    const status = document.getElementById("qualy-status-pill");
+    if (status) status.textContent = waiting;
+    const act = el.contains(document.activeElement) ? document.activeElement : null;
+    const focused = act && act.dataset.risk ? `[data-car="${CSS.escape(act.dataset.car)}"][data-risk="${act.dataset.risk}"]` : null;
+    el.innerHTML = `${rows}<div class="qp-foot"><button type="button" class="btn-primary qp-go" data-go="1"${ready ? " disabled" : ""}>${qualyGoText(q)}</button></div>`;
+    if (focused) {
+      const again = el.querySelector(focused);
+      if (again) again.focus();
+    }
+  }
+  function onQualyPickClick(e) {
+    const q = state && state.qPick;
+    if (!q) return;
+    const isGuest = mpSession.role === "guest";
+    const ready = isGuest ? q.sent : q.host;
+    if (ready) return;
+    const riskBtn = e.target.closest("[data-risk]");
+    if (riskBtn) {
+      const car = state.cars.find((c) => c.id === riskBtn.dataset.car && c.isPlayer);
+      const risk = riskBtn.dataset.risk;
+      if (!car || !QPICK_RISKS.includes(risk)) return;
+      car.qRisk = risk;
+      if (isGuest) sendGuestPlayerCmd(car, "qrisk", risk);
+      renderQualyPick();
+      return;
+    }
+    if (e.target.closest("[data-go]")) {
+      if (isGuest) {
+        q.sent = true;
+        sendGuestPlayerCmd(state.cars.find((c) => c.isPlayer), "qgo", null);
+        renderQualyPick();
+      } else {
+        q.host = true;
+        if (q.guest) lockQualy();
+        else renderQualyPick();
+      }
+    }
+  }
+  // Host: the pick is over. Roll the laps and send the reveal to the guest.
+  function lockQualy() {
+    if (!state || !state.qPick) return;
+    state.qPick = null;
+    clearQualyTimers();
+    rollExpressQualyTimes(state.cars, currentCircuit);
+    state.cars.filter((c) => c.isPlayer || c.isRemoteHuman).forEach((c) => {
+      logEvent("QUALY_RISK", c.code, { risk: c.qRisk, error: !!c._qErr });
+    });
+    saveRaceCheckpoint();
+    sendRaceStartSync();
+    startExpressQualy(false);
+  }
+
   function startExpressQualy(fromNet = false) {
     if (!state) return;
+    const cir = currentCircuit;
+    const cars = state.cars;
+    const isGuest = mpSession.role === "guest";
+    const hasTimes = cars.length > 0 && typeof cars[0]._qualyTime === "number";
     if (!qualyModal) {
-      if (mpSession.role !== "guest") {
+      if (!isGuest) {
+        if (!hasTimes) rollExpressQualyTimes(cars, cir);
         state.phase = "LIGHTS";
         sendRaceStartSync();
         showLightsSequence();
@@ -2092,14 +2253,12 @@
       return;
     }
     clearQualyTimers();
-    const cir = currentCircuit;
-    const cars = state.cars;
-    const isGuest = mpSession.role === "guest";
+    if (!isGuest && !fromNet && !hasTimes) { openQualyPick(); return; }
+    if (isGuest && state.qPick) { startQualyPick(); return; }
 
-    if (!fromNet && ( !cars.length || typeof cars[0]._qualyTime !== "number")) {
-      rollExpressQualyTimes(cars, cir);
-    }
-
+    const qPickEl = document.getElementById("qualy-pick");
+    if (qPickEl) qPickEl.classList.add("hidden");
+    if (qGridEl()) qGridEl().classList.remove("hidden");
     const qTitle = document.getElementById("qualy-title");
     const qStatus = document.getElementById("qualy-status-pill");
     const qRuleBanner = document.getElementById("qualy-rule-banner");
@@ -2182,6 +2341,8 @@
         }
       }
 
+      applyGridPens(cars);
+      announceGridPens(cars);
       cars.forEach((c, idx) => {
         c.gridPos = idx + 1;
         const row = Math.floor(idx / 2);
@@ -2214,7 +2375,7 @@
           <div class="q-row ${c.isPlayer ? "is-player" : ""} ${idx === 0 ? "is-pole" : ""}">
             <span class="q-pos">${idx + 1}</span>
             <span class="q-bar" style="background:${esc(c.color)}"></span>
-            <span class="q-driver"><strong>${esc(c.code)}</strong> <small>${esc(c.teamName)}</small></span>
+            <span class="q-driver"><strong>${esc(c.code)}</strong> <small>${esc(c.teamName)}</small>${c._qErr ? ` <em class="q-tag q-tag-err">Error</em>` : ""}${c.gpen > 0 ? ` <em class="q-tag q-tag-pen">${c.gpen >= 99 ? "Al fondo" : `-${c.gpen} puestos`}</em>` : ""}</span>
             <span class="q-sectors">
               <i class="q-sec ${c._qCls1}"></i>
               <i class="q-sec ${c._qCls2}"></i>
@@ -2236,7 +2397,7 @@
         btnLaunch.classList.remove("hidden");
         btnLaunch.onclick = launchFromQualy;
       }
-      qualyAutoLaunchTimeout = setTimeout(launchFromQualy, 1500);
+      qualyAutoLaunchTimeout = setTimeout(launchFromQualy, 2200);
     };
 
     renderQualyTick(false);
@@ -2257,7 +2418,7 @@
       if (tick >= TOTAL_TICKS) {
         finishExpressQualy(false);
       }
-    }, 480);
+    }, 300);
   }
 
   // Session logger: FMLog reads this context (race time, leader lap, phase) when it appends an event
@@ -2376,6 +2537,7 @@
           code: c.code, name: c.name, num: c.num ?? null, team: c.teamName, teamId: c.teamId,
           isPlayer: !!c.isPlayer, isRemoteHuman: !!c.isRemoteHuman,
           carPerf: c.carPerf, reliability: c.reliability, plan: c.plan || null,
+          pu: c.pu ? c.pu.h.map(Math.round) : null,
         })),
         grid: logGridRows(state.cars),
         weatherPlan: state.weatherPlan,
@@ -2664,6 +2826,15 @@
     } else if (cmd === "dec") {
       const ans = FMRace.parseAnswer(val);
       if (ans) answerDecision(humanSide(car), ans.id, ans.opt, car);
+    } else if (cmd === "engine" && car.pu && (val === "save" || val === "std" || val === "max")) {
+      car.pu.mode = val;
+      state._ckptDirty = true;
+    } else if (cmd === "qrisk" && state.phase === "QUALY" && state.qPick && car.isRemoteHuman && ["safe", "normal", "limit"].includes(val)) {
+      car.qRisk = val;
+    } else if (cmd === "qgo" && state.phase === "QUALY" && state.qPick && car.isRemoteHuman) {
+      state.qPick.guest = true;
+    } else if (cmd === "retire") {
+      executeRetire(car, typeof val === "boolean" ? val : null);
     }
   }
 
@@ -2686,6 +2857,17 @@
     return "Defender";
   }
 
+  const mapLabel = (m) => (m === "max" ? "Motor: Máximo" : m === "save" ? "Motor: Cuidar" : "Motor: Normal");
+  // Six part bars plus the engine-mode button, shown only when the car has a power unit
+  function puRowHtml(c) {
+    const info = FMRules.PART_INFO;
+    const cells = c.pu.h.map((v, i) => {
+      const r = Math.round(v);
+      const cls = r >= 60 ? "pu-ok" : r >= 35 ? "pu-mid" : "pu-low";
+      return `<span class="pu-i ${cls}" id="pui-${c.id}-${i}" title="${info[i].name}: ${r}%"><i style="height:${r}%"></i><b>${info[i].short}</b></span>`;
+    }).join("");
+    return `<div class="d-pu" id="pu-${c.id}">${cells}<button class="btn-tac btn-map" id="map-${c.id}" data-mode="${c.pu.mode}" title="Cuidar: pierde 0,4 s por vuelta y gasta 40% menos. Máximo: gana 0,3 s y gasta 50% más.">${mapLabel(c.pu.mode)}</button></div>`;
+  }
   function buildDriverCards() {
     elDriverCards.innerHTML = "";
     const career = viewCareer();
@@ -2722,6 +2904,7 @@
             <div class="bar-track"><div class="bar-fill" id="ersbar-${c.id}" style="width:75%;background:#b56bff"></div></div>
           </div>
         </div>
+        ${c.pu ? puRowHtml(c) : ""}
         <div class="ctrl-pair">
           <div class="ctrl-col">
           <span class="ctrl-label">RITMO</span>
@@ -2734,9 +2917,9 @@
           <div class="ctrl-col">
           <span class="ctrl-label">ERS</span>
           <div class="seg-group" data-driver="${c.id}" data-kind="ers">
-            <button data-val="harvest" class="${c.ersMode === "harvest" ? "active save" : ""}" title="Cargar batería">Cargar</button>
-            <button data-val="neutral" class="${c.ersMode === "neutral" ? "active" : ""}" title="ERS neutro">Neutro</button>
-            <button data-val="attack" class="${c.ersMode === "attack" ? "active attack" : ""}" title="Usar batería para atacar">Atacar</button>
+            <button data-val="harvest" class="${c.ersMode === "harvest" ? "active save" : ""}" title="Recarga rápido, pierde ritmo">Cargar</button>
+            <button data-val="neutral" class="${c.ersMode === "neutral" ? "active" : ""}" title="Automático: el piloto gasta batería en las rectas y la recarga al frenar. Los mejores la aprovechan más.">Auto</button>
+            <button data-val="attack" class="${c.ersMode === "attack" ? "active attack" : ""}" title="Gasta la batería para pasar o defender">Atacar</button>
           </div>
           </div>
         </div>
@@ -2746,6 +2929,7 @@
           <button class="btn-order" id="order-${c.id}" title="Orden de equipo: pedir que deje pasar a su compañero">Ceder</button>
           ${showT34 ? `<button class="btn-t34" id="t34-${c.id}" title="Disparar cañón T-34 85mm al coche directamente adelante (&lt;1.25 s)">T-34</button>` : ""}
           ${showOil ? `<button class="btn-tac btn-oil" id="oil-${c.id}" title="Suelta aceite: quien lo pise patina. Una vez por escudería. A veces la FIA multa.">Aceite</button>` : ""}
+          <button class="btn-tac btn-ret" id="ret-${c.id}" title="Retirar el auto: entra a boxes y abandona. Guarda las piezas que quedan.">Retirar</button>
         </div>
         <div class="pit-row">
           <div class="tire-pick" data-driver="${c.id}">
@@ -2812,6 +2996,43 @@
         if (mpSession.role === "guest") sendGuestPlayerCmd(c, "defend", null);
         else executeDefend(c);
       };
+
+      // Retire: two steps, the first click arms it for 3 s
+      const retBtn = document.getElementById(`ret-${c.id}`);
+      let armTimer = null;
+      retBtn.onclick = () => {
+        if (!state || state.phase !== "RACING" || c.dnf || c.finished) return;
+        if (!c.retireQ && retBtn.dataset.armed !== "1") {
+          retBtn.dataset.armed = "1";
+          retBtn.classList.add("is-armed");
+          retBtn.textContent = "¿Seguro?";
+          clearTimeout(armTimer);
+          armTimer = setTimeout(() => { delete retBtn.dataset.armed; retBtn.classList.remove("is-armed"); retBtn.textContent = c.retireQ ? "Cancelar" : "Retirar"; }, 3000);
+          return;
+        }
+        clearTimeout(armTimer);
+        delete retBtn.dataset.armed;
+        retBtn.classList.remove("is-armed");
+        const val = !c.retireQ;
+        logCmd(c, "retire", val, mpSession.role === "guest" ? "guest_local" : "local");
+        if (mpSession.role === "guest") {
+          c.retireQ = val;
+          sendGuestPlayerCmd(c, "retire", val);
+        } else executeRetire(c, val);
+      };
+
+      // Engine mode: Normal -> Máximo -> Cuidar
+      const mapBtn = document.getElementById(`map-${c.id}`);
+      if (mapBtn) {
+        mapBtn.onclick = () => {
+          if (!state || !c.pu || c.dnf || c.finished) return;
+          const next = c.pu.mode === "std" ? "max" : c.pu.mode === "max" ? "save" : "std";
+          logCmd(c, "engine", next, mpSession.role === "guest" ? "guest_local" : "local");
+          c.pu.mode = next;
+          state._ckptDirty = true;
+          if (mpSession.role === "guest") sendGuestPlayerCmd(c, "engine", next);
+        };
+      }
 
       const oilBtn = document.getElementById(`oil-${c.id}`);
       if (oilBtn) {
@@ -2947,7 +3168,8 @@
       }
 
       const ers = Math.round(c.ers);
-      document.getElementById(`ers-${c.id}`).textContent = `${ers}%`;
+      const ersArrow = c.ersFlow < 0 ? " ▼" : c.ersFlow > 0 ? " ▲" : "";
+      document.getElementById(`ers-${c.id}`).textContent = `${ers}%${ersArrow}`;
       document.getElementById(`ersbar-${c.id}`).style.width = `${ers}%`;
 
       const boxBtn = document.getElementById(`box-${c.id}`);
@@ -2976,6 +3198,31 @@
         b.title = isRec ? "Recomendada" : `Montar ${TIRES[b.dataset.tire].name}`;
         b.classList.toggle("sel-" + b.dataset.tire, c.nextTire === b.dataset.tire);
       });
+
+      // Power unit bars: redraw only the cells whose rounded value changed
+      const puWrap = document.getElementById(`pu-${c.id}`);
+      if (puWrap && c.pu) {
+        c.pu.h.forEach((v, i) => {
+          const r = Math.round(v);
+          const cell = document.getElementById(`pui-${c.id}-${i}`);
+          if (!cell || cell.dataset.v === String(r)) return;
+          cell.dataset.v = String(r);
+          cell.title = `${FMRules.PART_INFO[i].name}: ${r}%`;
+          cell.className = `pu-i ${r >= 60 ? "pu-ok" : r >= 35 ? "pu-mid" : "pu-low"}`;
+          cell.querySelector("i").style.height = `${r}%`;
+        });
+        const mapBtn = document.getElementById(`map-${c.id}`);
+        if (mapBtn && mapBtn.dataset.mode !== c.pu.mode) {
+          mapBtn.dataset.mode = c.pu.mode;
+          mapBtn.textContent = mapLabel(c.pu.mode);
+        }
+      }
+      const retBtn = document.getElementById(`ret-${c.id}`);
+      if (retBtn) {
+        retBtn.disabled = c.dnf || c.finished || state.phase !== "RACING";
+        if (retBtn.dataset.armed !== "1") retBtn.textContent = c.retireQ ? "Cancelar" : "Retirar";
+        retBtn.classList.toggle("is-queued", !!c.retireQ);
+      }
 
       // Box button: main line and what the stop would cost
       const estLossSec = pitLossNow();
@@ -3197,6 +3444,34 @@
     return base - over * 0.003;
   }
 
+  // Power unit wear per step: six parts lose health with pace, engine mode, ERS attack and safety car.
+  // Wear per lap of one power-unit part (cached per race).
+  function puRate(i) {
+    if (!state._puRates) state._puRates = {};
+    if (!(i in state._puRates)) state._puRates[i] = FMRules.puWearRate(i, currentCircuit.id, champ.seasonLen);
+    return state._puRates[i];
+  }
+  function stepPuWear(c, deltaProg, neutral) {
+    if (!c.pu || !champ) return;
+    const cir = currentCircuit;
+    const mode = RK.PU_MODE[c.pu.mode] || RK.PU_MODE.std;
+    const pace = neutral ? RK.PU_SC : (RK.PU_PACE[c.paceMode] || 1);
+    const human = c.isPlayer || c.isRemoteHuman;
+    for (let i = 0; i < 6; i++) {
+      const before = c.pu.h[i];
+      const attack = (i === 2 || i === 3) && c.ersMode === "attack" ? RK.PU_ATTACK : 1;
+      const rate = (puRate(i) / cir.totalLaps) * pace * mode.wear * attack;
+      const now = Math.max(1, before - rate * deltaProg);
+      c.pu.h[i] = now;
+      if (!human) continue;
+      const name = FMRace.PART_NAME[i];
+      for (const line of [35, 15]) {
+        if (before > line && now <= line) {
+          carRadio(c, "MOTOR " + c.code, now <= 15 ? `"${name} al ${Math.round(now)}%: se puede romper."` : `"${name} al ${Math.round(now)}%: perdemos ritmo y sube el riesgo."`, "warn");
+        }
+      }
+    }
+  }
   function stepTireHeat(c, deltaProg, neutralized, isAggressive) {
     const h = c.tireHeat ?? HEAT_START;
     const mode = neutralized || c.easeLeft > 0 ? "save" : c.paceMode;
@@ -3218,7 +3493,21 @@
 
   // ===== PHASE 3: RADIO DECISIONS, DEFEND, OIL SLICKS, INCIDENTS (host decides, guest mirrors) =====
   function newCarFields() {
-    return { defendLeft: 0, defendCd: 0, slipLeft: 0, easeLeft: 0, limpLeft: 0, evEng: false, evLim: false, asked: [], stuckT: 0 };
+    return { defendLeft: 0, defendCd: 0, slipLeft: 0, easeLeft: 0, limpLeft: 0, evEng: false, evLim: false, asked: [], stuckT: 0, retireQ: false, retired: false, pu: null, gpen: 0, ersFlow: 0 };
+  }
+  // Grid penalties: a car with gpen > 0 drops that many places (99 = back of the grid). In place, stable.
+  function applyGridPens(cars) {
+    if (!cars.some((c) => c.gpen > 0)) return;
+    const keyed = cars.map((c, i) => ({ c, i, k: i + (c.gpen > 0 ? c.gpen + 0.5 : 0) }));
+    keyed.sort((a, b) => a.k - b.k || a.i - b.i);
+    keyed.forEach((x, idx) => { cars[idx] = x.c; });
+  }
+  function announceGridPens(cars) {
+    cars.forEach((c) => {
+      if (!c.gpen) return;
+      if (mpSession.role !== "guest") logEvent("GRID_PENALTY", c.code, { places: c.gpen });
+      if (c.isPlayer || c.isRemoteHuman) addRadio("FIA", `${c.name} sale ${c.gpen >= 99 ? "desde el fondo" : `${c.gpen} puestos más atrás`} por usar piezas de más.`);
+    });
   }
   function newStateFields() {
     return { dec: { host: null, guest: null }, decSeq: 0, decGap: { host: 0, guest: 0 }, oilUsed: {}, oil: [], tail: false, tailT: 0, skipTail: false };
@@ -3295,8 +3584,52 @@
     state.decGap[side] = RK.DEC_GAP_LAPS * currentCircuit.baseLapSec;
     state._ckptDirty = true;
   }
+  // AI power unit: pick the engine mode for the next lap and maybe queue a retirement
+  function aiPuLap(c, completedLap, rank, sorted, gapA) {
+    const cir = currentCircuit;
+    const L = cir.totalLaps;
+    const lapsRem = L - completedLap;
+    const behindC = sorted[rank + 1];
+    const gapB = behindC ? (c.progress - behindC.progress) * cir.baseLapSec : 99;
+    const w = Math.min(c.pu.h[0], c.pu.h[1], c.pu.h[5]);
+    if (w < 22 || (rank >= 14 && gapA > 4 && gapB > 4)) c.pu.mode = "save";
+    else if (lapsRem <= 3 && w > 40 && (gapA < 1.5 || gapB < 1.5)) c.pu.mode = "max";
+    else c.pu.mode = "std";
+    if (c.retireQ && rank < 10) c.retireQ = false;
+    const p10 = sorted[9];
+    if (!c.retireQ && completedLap >= 0.6 * L && lapsRem >= 2 && Math.min(...c.pu.h) < 22 && rank >= 13
+      && p10 && (p10.progress - c.progress) * cir.baseLapSec > 25 && Math.random() < 0.35) {
+      c.retireQ = true;
+      state._ckptDirty = true;
+      logEvent("RETIRE_ORDER", c.code, { queued: true, ai: true });
+    }
+  }
+  // The car goes to the pit lane at the next entry and stops for the rest of the race
+  function executeRetire(c, forced = null) {
+    if (!state || !c || state.phase !== "RACING" || c.dnf || c.finished) return rejectCmd(c, "retire", "not_allowed");
+    c.retireQ = typeof forced === "boolean" ? forced : !c.retireQ;
+    state._ckptDirty = true;
+    logEvent("RETIRE_ORDER", c.code, { queued: c.retireQ });
+    if (humanSide(c)) carRadio(c, "BOX " + c.code, c.retireQ ? `"Entendido, entro a boxes y paramos el auto."` : `"Seguimos en carrera."`);
+    if (c.retireQ && c.pitState !== "TRACK") retireCar(c); // already in the pit lane
+    return undefined;
+  }
+  function retireCar(c) {
+    c.dnf = true;
+    c.retired = true;
+    c.retireQ = false;
+    c.pitQueued = false;
+    c.dnfReason = "Retirado";
+    c.targetLateral = 16;
+    state._ckptDirty = true;
+    _frameSorted = null;
+    logEvent("RETIRED", c.code, { lap: c.lap, pu: c.pu ? c.pu.h.map(Math.round) : null });
+    addRadio("RETIRADA " + c.code, `${c.name} para el auto en boxes para guardar piezas.`);
+  }
   function resolveDecision(c, d, opt) {
-    if (d.kind === "box") {
+    if (d.kind === "retire") {
+      if (opt === "a") executeRetire(c, true);
+    } else if (d.kind === "box") {
       if (opt === "a") {
         c.nextTire = d.tire;
         if (!c.pitQueued && c.pitState === "TRACK") executeBoxOrder(c, true);
@@ -3323,7 +3656,11 @@
     let bad = false;
     if (kind === "engine") {
       if (!risk) c.easeLeft = RK.ENG_EASE;
-      else if (Math.random() < RK.ENG_RISK) { c.limpLeft = RK.ENG_LIMP; bad = true; }
+      else if (Math.random() < RK.ENG_RISK * (c.pu ? RK.PU_MODE[c.pu.mode].risk : 1)) {
+        c.limpLeft = RK.ENG_LIMP;
+        bad = true;
+        if (c.pu) { const w = FMRules.puWorst(c.pu.h); c.pu.h[w] = Math.max(1, c.pu.h[w] - 10); }
+      }
     } else if (!risk) {
       c.easeLeft = RK.LIM_EASE;
     } else if (Math.random() < RK.LIM_RISK) {
@@ -3351,7 +3688,7 @@
       }
       const c = state.cars.find((x) => x.id === d.carId);
       const mate = c && d.kind === "swap" ? state.cars.find((x) => x.teamId === c.teamId && x !== c) : null;
-      const gone = !c || c.dnf || c.finished
+      const gone = !c || c.dnf || c.finished || (d.kind === "retire" && c.retireQ)
         || (d.kind === "box" && (c.pitQueued || c.pitState !== "TRACK"))
         || (mate && mate.progress > c.progress)
         || (side === "guest" && !state.cars.some((x) => x.isRemoteHuman));
@@ -3365,6 +3702,22 @@
       resolveDecision(c, d, d.kind === "engine" || d.kind === "limits" ? "a" : "b");
       closeDecision(side, "timeout");
     });
+  }
+  // Candidate for the retire offer (kept separate so the order is only computed when it can apply)
+  function retireCand(c, lapsRem) {
+    const cir = currentCircuit;
+    const order = c.pu && !c.retireQ && lapsRem >= 2 && c.lap >= cir.totalLaps * 0.4 ? getSortedCars() : null;
+    const pos = order ? order.indexOf(c) + 1 : 0;
+    const p10 = order ? order[9] : null;
+    const worst = c.pu ? FMRules.puWorst(c.pu.h) : 0;
+    return {
+      key: "retire:0",
+      ok: !!p10 && pos >= 15 && (p10.progress - c.progress) * cir.baseLapSec > 30 && Math.min(...c.pu.h) < 45,
+      kind: "retire",
+      pos,
+      part: worst,
+      n: c.pu ? c.pu.h[worst] : 0,
+    };
   }
   // Opens at most one radio decision for a human car, by priority; each reason is asked once
   function checkDecisions(c, ctx) {
@@ -3396,6 +3749,8 @@
         && c.stuckT > 0.5 * cir.baseLapSec && !!ahead, why: "undercut", tire: best, other: ahead ? ahead.code : "" },
       { key: `swap:${Math.floor(c.lap / 4)}`, ok: mateBehind && c.orderCooldown <= 0
         && (mate.tireLife > c.tireLife + 8 || mate.paceStat > c.paceStat + 3), kind: "swap", other: mate ? mate.code : "" },
+      // Retirement offer: last in line, only for a car out of the points with a worn power unit
+      retireCand(c, lapsRem),
     ];
     for (const k of cands) {
       if (!k.ok || c.asked.includes(k.key)) continue;
@@ -3408,6 +3763,7 @@
         logEvent("PIT_WINDOW_ALERT", c.code, { plannedLap: stop.lap, plannedTire: stop.tire });
       }
       if (k.kind === "swap") openDecision(c, { kind: "swap", other: k.other });
+      else if (k.kind === "retire") openDecision(c, { kind: "retire", pos: k.pos, part: k.part, n: k.n });
       else openDecision(c, { kind: "box", why: k.why, tire: k.tire, other: k.other || "" });
       return;
     }
@@ -3416,14 +3772,16 @@
   function rollIncident(c, gapAhead, gapBehind) {
     const r = Math.random();
     let kind = null;
-    if (r < RK.ENG_P && !c.evEng) kind = "engine";
-    else if (r < RK.ENG_P + RK.LIM_P && (c.pushT || 0) > 0.35 * currentCircuit.baseLapSec && !c.evLim) kind = "limits";
+    const engP = RK.ENG_P * (c.pu ? Math.min(4, Math.max(0.6, FMRules.puRisk(c.pu.h))) : 1);
+    if (r < engP && !c.evEng) kind = "engine";
+    else if (r < engP + RK.LIM_P && (c.pushT || 0) > 0.35 * currentCircuit.baseLapSec && !c.evLim) kind = "limits";
     c.pushT = 0;
     if (!kind) return;
     if (kind === "engine") c.evEng = true;
     else c.evLim = true;
     if (humanSide(c)) {
-      if (!openDecision(c, { kind })) {
+      const extra = kind === "engine" && c.pu ? { part: FMRules.puWorst(c.pu.h), n: c.pu.h[FMRules.puWorst(c.pu.h)] } : {};
+      if (!openDecision(c, { kind, ...extra })) {
         if (kind === "engine") c.evEng = false;
         else c.evLim = false;
       }
@@ -3460,7 +3818,7 @@
     if (!oilTarget(c)) return rejectCmd(c, "oil", "nobody_behind");
     state.oilUsed[c.teamId] = true;
     if (state.oil.length >= 14) state.oil.shift();
-    state.oil.push({ id: "o" + (++state.decSeq), teamId: c.teamId, prog: c.progress, until: state.raceTime + RK.OIL_LIFE_LAPS * cir.baseLapSec, hit: [c.id], slips: 0 });
+    state.oil.push({ id: "o" + (++state.decSeq), teamId: c.teamId, prog: c.progress, lat: Math.round((c.lateral || 0) * 10) / 10, until: state.raceTime + RK.OIL_LIFE_LAPS * cir.baseLapSec, hit: [c.id], slips: 0 });
     state._ckptDirty = true;
     logEvent("OIL_DROP", c.code, { team: c.teamName });
     addRadio("🛢️ ACEITE", `¡${c.name} suelta aceite en la pista!`, "warn");
@@ -3479,16 +3837,22 @@
     });
   }
 
-  // Podium is done: the rest of the race goes on until the human cars cross the line or time runs out
+  // True when no human car is still racing (the pit wall can skip to the end)
+  function humansOut() {
+    return !state.cars.some((c) => (c.isPlayer || c.isRemoteHuman) && !c.finished && !c.dnf);
+  }
+  // Podium is done (or no human car is left): run the rest of the race at once
   function executeSkipTail() {
-    if (!state || mpSession.role === "guest" || !state.tail) return;
+    if (!state || mpSession.role === "guest") return;
+    if (!state.tail && !humansOut()) return;
     if (state.cars.some((c) => c.isRemoteHuman && !c.finished && !c.dnf)) return;
     state._ckptDirty = true;
     const wasPaused = state.paused;
     const wasSpeed = speedMult;
+    const fast = !state.tail;
     state.paused = false;
-    speedMult = wasSpeed || 1;
-    const running = () => state.phase === "RACING" && state.cars.some((c) => (c.isPlayer || c.isRemoteHuman) && !c.finished && !c.dnf);
+    speedMult = fast ? 8 : (wasSpeed || 1);
+    const running = () => state.phase === "RACING" && (fast || state.cars.some((c) => (c.isPlayer || c.isRemoteHuman) && !c.finished && !c.dnf));
     for (let i = 0; i < 20000 && running(); i++) stepSimulation(0.05);
     state.paused = wasPaused;
     speedMult = wasSpeed;
@@ -3770,7 +4134,7 @@
         const behind = sorted[rank + 1];
         const gapBehind = behind && !behind.dnf && behind.pitState === "TRACK" ? (c.progress - behind.progress) * cir.baseLapSec : 99;
         c.paceMode = aiPaceMode(c, ahead && ahead.pitState === "TRACK" ? gapSec : 99, gapBehind, cir.totalLaps - c.lap);
-        c.ersMode = (gapSec < 1.0 && c.ers > 20) ? "attack" : (c.ers < 30 ? "harvest" : "neutral");
+        c.ersMode = gapSec > 0 && gapSec < 1.0 && c.ers > (c.ersMode === "attack" ? 18 : 45) ? "attack" : "neutral";
         if (gapBehind < 0.9 && c.defendCd <= 0 && !state.safetyCar && !state.vsc && c.lap >= 2 && Math.random() < simDt * RK.DEFEND_AI_RATE * (0.5 + c.riskAppetite)) executeDefend(c);
         if (ruleOn("oil") && c.lap >= 3 && gapBehind < 0.9 && !state.oilUsed[c.teamId] && Math.random() < simDt * RK.OIL_AI_RATE) executeOil(c);
       }
@@ -3806,28 +4170,45 @@
 
       if (c.paceMode === "push" && !state.safetyCar && !state.vsc) c.pushT = (c.pushT || 0) + simDt;
 
+      const lapFrac = ((c.progress % 1) + 1) % 1;
+      const cornerFactor = cornerSpeedFactor(lapFrac);
+      // ERS: battery cap and regen follow the battery and electronics parts
+      const ersPu = c.pu ? c.pu.h : null;
+      const ersCapNow = FMRace.ersCap(ersPu);
+      const ersRegenNow = FMRace.ersRegen(ersPu);
+      const ersBefore = c.ers;
       let ersMult = 1.0;
       if (state.safetyCar || state.vsc) {
-        c.ers = Math.min(100, c.ers + simDt * 0.35);
+        c.ers = Math.min(ersCapNow, c.ers + simDt * 0.35);
       } else if (c.ersMode === "attack" && c.ers > 2) {
         ersMult = 1.016;
         c.ers = Math.max(0, c.ers - simDt * 1.45);
       } else if (c.ersMode === "harvest") {
         ersMult = 0.992;
-        c.ers = Math.min(100, c.ers + simDt * 1.1);
+        c.ers = Math.min(ersCapNow, c.ers + simDt * 1.1 * ersRegenNow);
       } else {
-        c.ers = Math.min(100, c.ers + simDt * 0.18);
+        // Automatic: recharge while braking, spend on straights (more in a fight)
+        const behindC = sorted[rank + 1];
+        const behindFight = !!behindC && !behindC.dnf && behindC.pitState === "TRACK" && (c._p0 - behindC._p0) * cir.baseLapSec < 1.0;
+        const aheadFight = !!ahead && ahead.pitState === "TRACK" && gapSec < 1.2;
+        const auto = FMRace.ersAuto({ ers: c.ers, corner: cornerFactor, skill: FMRace.ersSkill(c), fight: aheadFight || behindFight, lapsRem: cir.totalLaps - c.lap, regen: ersRegenNow });
+        ersMult = auto.mult;
+        c.ers += simDt * auto.rate;
       }
+      c.ers = Math.min(ersCapNow, Math.max(0, c.ers));
+      const ersDelta = c.ers - ersBefore;
+      c.ersFlow = Math.abs(ersDelta) < 1e-4 ? 0 : ersDelta > 0 ? 1 : -1;
 
-      const lapFrac = ((c.progress % 1) + 1) % 1;
       const noDrsRule = ruleOn("noDRS");
       const drsAllowed = !noDrsRule && !state.safetyCar && !state.vsc && state.weather < 0.3 && c.lap >= 2;
       c.drsActive = drsAllowed && inDRSZone(lapFrac) && ahead && ahead.pitState === "TRACK" && gapSec > 0 && gapSec < 1.05;
       const drsMult = c.drsActive ? (1 + 0.03 * cir.overtakeEase) : 1.0;
 
       const effPace = c.paceStat + (c.managed ? ((c.morale - 70) / 30) * 2.0 : 0);
-      const skillFactor = 0.96 + ((c.carPerf * 0.65 + effPace * 0.35) - 80) * 0.0024;
-      const cornerFactor = cornerSpeedFactor(lapFrac);
+      // Power unit: worn parts cost pace, and the engine mode scales speed, wear and risk
+      const puMode = c.pu ? RK.PU_MODE[c.pu.mode] || RK.PU_MODE.std : RK.PU_MODE.std;
+      const perfNow = c.carPerf - (c.pu ? FMRules.puLoss(c.pu.h) : 0);
+      const skillFactor = 0.96 + ((perfNow * 0.65 + effPace * 0.35) - 80) * 0.0024;
       // Under VSC everyone holds 65% delta (gaps stay frozen).
       // Under Full SC: P1 slows to 55% behind SC, trailing cars catch up at up to 88% until bunched (~0.65s apart)!
       let scFactor = 1.0;
@@ -3889,10 +4270,15 @@
       }
 
       // 2. REAL MECHANICAL FAILURE (DNF) — depends on team reliability
-      const mechProb = ((104 - (c.reliability ?? c.carPerf)) / 100) * 0.000085 * (ruleOn("mechChaos") ? 4 : 1);
+      const mechProb = ((104 - (c.reliability ?? c.carPerf)) / 100) * 0.000085 * (ruleOn("mechChaos") ? 4 : 1) * (c.pu ? FMRules.puRisk(c.pu.h) * puMode.risk : 1);
       if (c.lap >= 2 && c.lap < cir.totalLaps && Math.random() < simDt * mechProb) {
         c.dnf = true;
         c.dnfReason = Math.random() < 0.65 ? "Motor" : "Hidráulico";
+        if (c.pu) {
+          const pi = FMRules.puFailPart(c.pu.h, Math.random);
+          c.dnfReason = FMRace.PART_NAME[pi];
+          c.pu.h[pi] = 0;
+        }
         state._ckptDirty = true;
         c.targetLateral = 16;
         logEvent("DNF_MECHANICAL", c.code, { team: c.teamName, reason: c.dnfReason, lap: c.lap });
@@ -3928,7 +4314,7 @@
 
       const punctureMult = c.punctured ? 0.56 : 1.0;
       const yieldMult = c.lettingPassTimer > 0 ? 0.84 : 1.0;
-      let lapSpeed = (1 / cir.baseLapSec) * skillFactor * grip * paceMult * ersMult * drsMult * scFactor * punctureMult * yieldMult
+      let lapSpeed = (1 / cir.baseLapSec) * skillFactor * grip * paceMult * ersMult * drsMult * scFactor * punctureMult * yieldMult * puMode.spd
         * (c.defendLeft > 0 ? RK.DEFEND_SPEED : 1) * (c.easeLeft > 0 ? RK.EASE_SPEED : 1) * (c.limpLeft > 0 ? RK.LIMP_SPEED : 1) * (c.slipLeft > 0 ? RK.SLIP_SPEED : 1);
 
       if (c.lettingPassTimer > 0) {
@@ -3982,6 +4368,7 @@
 
       const mgmtFactor = 1.12 - (c.tireMgmt / 100) * 0.22;
       stepTireHeat(c, deltaProg, state.safetyCar || state.vsc, isAggressive);
+      stepPuWear(c, deltaProg, state.safetyCar || state.vsc);
       c.tireLife = Math.max(0, c.tireLife - deltaProg * tInfo.wearBase * cir.wearFactor * wearMult * mgmtFactor);
 
       if (c.isPlayer && !c.warnedTire && c.tireLife < 24 && c.lap < cir.totalLaps) {
@@ -3991,7 +4378,8 @@
 
       const prevFrac = ((prevProg % 1) + 1) % 1;
       const newFrac = ((c.progress % 1) + 1) % 1;
-      if (c.pitQueued && c.progress > 0.5 && prevFrac < cir.pitEntryFrac && newFrac >= cir.pitEntryFrac) {
+      if ((c.pitQueued || c.retireQ) && c.progress > 0.5 && prevFrac < cir.pitEntryFrac && newFrac >= cir.pitEntryFrac) {
+        if (c.retireQ) { retireCar(c); continue; }
         c.pitState = "PIT_IN";
         c.pitTimer = 0;
         c.pitEnterTime = state.raceTime;
@@ -4027,6 +4415,7 @@
           const behindC = sorted[rank + 1];
           rollIncident(c, gapSec, behindC ? (c.progress - behindC.progress) * cir.baseLapSec : 99);
         }
+        if (c.pu && !c.isPlayer && !c.isRemoteHuman) aiPuLap(c, completedLap, rank, sorted, gapSec);
         const lapTime = state.raceTime - c.lapStartTime;
         c.lapStartTime = state.raceTime;
         const lapValid = !c.wasPitOutLap && completedLap >= 2 && lapTime > cir.baseLapSec * 0.65 && lapTime < cir.baseLapSec * 1.45;
@@ -4166,8 +4555,15 @@
 
       if (champ) {
         applyCareerPoints(finalSorted);
-        if (mgmtOn()) settleCareerGp(finalSorted, inspections);
+        if (mgmtOn()) {
+          settleCareerGp(finalSorted, inspections);
+          state.cars.forEach((c) => { if (c.pu) FMRules.puFinish(champ, c.teamId, c.driverIdx, c.pu.h); });
+        }
         champ.gpDone = true; // reloading must not run this GP again
+        if (mgmtOn() && !isLastRound()) {
+          const done = FMRules.maintainAI(champ, [selectedTeamId, mpSession.role !== "none" && mpSession.mpMode !== "coop" ? mpSession.guestTeamId : null].filter(Boolean));
+          logEvent("AI_COMPONENTS", null, { cars: done.length });
+        }
         saveCareer();
       }
 
@@ -4259,6 +4655,8 @@
         entries.push({
           driverIdx: c.driverIdx, pos: i + 1, dnf: !!c.dnf, gridPos: c.gridPos || i + 1,
           points: pointsFor(c, i, mult), jealous: !!(c.traits && c.traits.includes("jealous")),
+          retired: !!c.retired, half: c.progress >= currentCircuit.totalLaps / 2,
+          pu: c.pu ? { start: [...c.pu.s], end: [...c.pu.h] } : undefined,
         });
       });
       const report = FMRules.settle(champ, side, { entries }, inspections[side], Math.random);
@@ -4370,7 +4768,7 @@
     // Hint line: what the rest of the pit wall is doing
     const other = mpSession.role === "guest" ? null : state.dec.guest;
     const remoteRunning = state.cars.some((x) => x.isRemoteHuman && !x.finished && !x.dnf);
-    const canSkip = mpSession.role !== "guest" && !!state.tail && !state.skipTail && !remoteRunning && state.phase !== "FINISHED";
+    const canSkip = mpSession.role !== "guest" && (!!state.tail || (state.phase === "RACING" && humansOut())) && !state.skipTail && !remoteRunning && state.phase !== "FINISHED";
     let hint = "";
     if (!shown && other && spd > 1) hint = mpSession.mpMode === "coop" ? "La carrera va a 1x: tu compañero responde a su radio" : "La carrera va a 1x: tu rival responde a su radio";
     else if (mpSession.role === "guest" && state.tail) hint = "Podio completo";
@@ -4698,7 +5096,7 @@
     const mult = mpSession.role === "guest" ? (state._ptsMult || 1) : pointsMult();
     const entries = [];
     getSortedCars().forEach((x, i) => {
-      if (x.isPlayer) entries.push({ driverIdx: x.driverIdx, pos: i + 1, dnf: !!x.dnf, gridPos: x.gridPos, points: pointsFor(x, i, mult) });
+      if (x.isPlayer) entries.push({ driverIdx: x.driverIdx, pos: i + 1, dnf: !!x.dnf, retired: !!x.retired, gridPos: x.gridPos, points: pointsFor(x, i, mult) });
     });
     FMMenus.report(box, { ...careerModel(), report, entries });
   }
@@ -4760,14 +5158,109 @@
   }
   window.addEventListener("resize", resizeCanvas);
 
+  // Fit of the real circuit bounding box (track + pit lane) to the canvas, cached per circuit and size
+  let viewFit = null;
+  function getViewFit(w, h) {
+    if (viewFit && viewFit.id === currentCircuit.id && viewFit.w === w && viewFit.h === h) return viewFit;
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    const pts = trackLUT.raw.concat(currentCircuit.pitPoints);
+    for (const [x, y] of pts) {
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+    const availW = Math.max(60, w - 80);
+    const availH = Math.max(60, h - 62 - 52);
+    const fitK = () => Math.max(0.01, Math.min(availW / Math.max(1e-6, maxX - minX), availH / Math.max(1e-6, (maxY - minY) * 0.88)));
+    let k = fitK();
+    // Widen the box so corner label pills (about 5.6 px per character) stay inside the sides padding
+    for (const l of currentCircuit.labels) {
+      const hw = (l.name.length * 5.6 + 10) / 2 / k;
+      minX = Math.min(minX, l.x - hw);
+      maxX = Math.max(maxX, l.x + hw);
+    }
+    k = fitK();
+    const bw = Math.max(1e-6, maxX - minX);
+    const bh = Math.max(1e-6, (maxY - minY) * 0.88);
+    const drawW = bw * k, drawH = bh * k;
+    const size = Math.max(drawW, drawH);
+    viewFit = {
+      id: currentCircuit.id, w, h, minX, minY, k,
+      ox: 40 + (availW - drawW) / 2,
+      oy: 62 + (availH - drawH) / 2,
+      rs: Math.min(1.45, Math.max(1, size / 520)),
+    };
+    return viewFit;
+  }
+
   function toScreen(nx, ny, w, h) {
-    const pad = 44;
-    const availW = w - pad * 2;
-    const availH = h - pad * 2;
-    const size = Math.min(availW, availH * 1.15);
-    const ox = (w - size) / 2;
-    const oy = (h - size * 0.88) / 2;
-    return [ox + nx * size, oy + ny * size * 0.88];
+    const f = getViewFit(w, h);
+    return [f.ox + (nx - f.minX) * f.k, f.oy + (ny - f.minY) * f.k * 0.88];
+  }
+
+  // Deterministic PRNG from a string (scenery placement, same map every time)
+  function seededRng(str) {
+    let seed = 2166136261;
+    for (let i = 0; i < str.length; i++) { seed ^= str.charCodeAt(i); seed = Math.imul(seed, 16777619); }
+    return () => {
+      seed += 0x6d2b79f5;
+      let t = seed;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  // Pre-rendered oil puddle with a violet/teal sheen (16x10 logical px)
+  let oilSpriteCanvas = null;
+  function getOilSprite() {
+    if (oilSpriteCanvas) return oilSpriteCanvas;
+    const c = document.createElement("canvas");
+    c.width = 64; c.height = 40;
+    const g = c.getContext("2d");
+    g.scale(4, 4);
+    g.beginPath();
+    for (let i = 0; i < 12; i++) {
+      const a = (i / 12) * Math.PI * 2;
+      const rr = 0.86 + 0.14 * Math.sin(i * 2.7 + 1.3);
+      const px = 8 + Math.cos(a) * 7 * rr;
+      const py = 5 + Math.sin(a) * 4.2 * rr;
+      if (i === 0) g.moveTo(px, py); else g.lineTo(px, py);
+    }
+    g.closePath();
+    g.fillStyle = "rgba(6, 8, 14, 0.86)";
+    g.fill();
+    const sheen = g.createLinearGradient(3, 2, 13, 8);
+    sheen.addColorStop(0, "rgba(150, 110, 255, 0.55)");
+    sheen.addColorStop(0.5, "rgba(60, 220, 200, 0.35)");
+    sheen.addColorStop(1, "rgba(150, 110, 255, 0)");
+    g.fillStyle = sheen;
+    g.beginPath();
+    g.ellipse(7, 4, 4.2, 1.8, -0.2, 0, Math.PI * 2);
+    g.fill();
+    oilSpriteCanvas = c;
+    return c;
+  }
+
+  // Pre-rendered spray wake behind a car (car space x -22..-6, y -6..6)
+  let spraySpriteCanvas = null;
+  function getSpraySprite() {
+    if (spraySpriteCanvas) return spraySpriteCanvas;
+    const c = document.createElement("canvas");
+    c.width = 64; c.height = 48;
+    const g = c.getContext("2d");
+    g.scale(4, 4);
+    const grad = g.createLinearGradient(0, 0, 16, 0);
+    grad.addColorStop(0, "rgba(170, 215, 255, 0)");
+    grad.addColorStop(1, "rgba(170, 215, 255, 0.38)");
+    g.fillStyle = grad;
+    g.beginPath();
+    g.moveTo(16, 3); g.lineTo(0, 0); g.lineTo(0, 12); g.lineTo(16, 9);
+    g.closePath();
+    g.fill();
+    spraySpriteCanvas = c;
+    return c;
   }
 
   function rebuildStaticTrack(w, h, isWet) {
@@ -4777,12 +5270,50 @@
     const sctx = staticTrackCanvas.getContext("2d");
     sctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     sctx.clearRect(0, 0, w, h);
+    const rs = getViewFit(w, h).rs;
 
-    // Subtle telemetry grid
-    sctx.strokeStyle = "rgba(255,255,255,0.025)";
-    sctx.lineWidth = 1;
-    for (let x = 0; x < w; x += 40) { sctx.beginPath(); sctx.moveTo(x, 0); sctx.lineTo(x, h); sctx.stroke(); }
-    for (let y = 0; y < h; y += 40) { sctx.beginPath(); sctx.moveTo(0, y); sctx.lineTo(w, y); sctx.stroke(); }
+    // 0. Grass background with mowing bands
+    const bg = sctx.createLinearGradient(0, 0, w, h);
+    if (isWet) { bg.addColorStop(0, "#12302e"); bg.addColorStop(1, "#0b1f24"); }
+    else { bg.addColorStop(0, "#17301f"); bg.addColorStop(1, "#0d1c14"); }
+    sctx.fillStyle = bg;
+    sctx.fillRect(0, 0, w, h);
+    sctx.fillStyle = "rgba(255, 255, 255, 0.018)";
+    for (let x = 0; x < w; x += 96) sctx.fillRect(x, 0, 48, h);
+
+    // Scenery: tufts and trees placed away from the track, from a hash of the circuit id
+    const rnd = seededRng(String(currentCircuit.id));
+    const ref = [];
+    for (let i = 0; i < trackLUT.raw.length; i += 6) {
+      const [rx, ry] = toScreen(trackLUT.raw[i][0], trackLUT.raw[i][1], w, h);
+      ref.push([rx, ry]);
+    }
+    for (let k = 0; k <= 20; k++) {
+      const pp = samplePitLane(k / 20);
+      ref.push(toScreen(pp.x, pp.y, w, h));
+    }
+    const minD2 = (34 * rs) * (34 * rs);
+    let placed = 0;
+    for (let tries = 0; tries < 900 && placed < 90; tries++) {
+      const x = rnd() * w, y = rnd() * h;
+      let ok = true;
+      for (let j = 0; j < ref.length; j++) {
+        const dx = ref[j][0] - x, dy = ref[j][1] - y;
+        if (dx * dx + dy * dy < minD2) { ok = false; break; }
+      }
+      if (!ok) continue;
+      const r = (3.5 + rnd() * 3.5) * rs;
+      const pick = rnd();
+      sctx.fillStyle = "rgba(0, 0, 0, 0.35)";
+      sctx.beginPath();
+      sctx.arc(x + 2 * rs, y + 2.5 * rs, r, 0, Math.PI * 2);
+      sctx.fill();
+      sctx.fillStyle = pick < 0.4 ? "#1f4a2c" : pick < 0.75 ? "#24553a" : "#193d27";
+      sctx.beginPath();
+      sctx.arc(x, y, r, 0, Math.PI * 2);
+      sctx.fill();
+      placed++;
+    }
 
     const tracePath = (offY = 0) => {
       sctx.beginPath();
@@ -4794,38 +5325,60 @@
       sctx.closePath();
     };
 
-    // 1. 2.5D drop shadow extrusion under track
-    tracePath(6);
-    sctx.strokeStyle = "rgba(3, 4, 7, 0.85)";
-    sctx.lineWidth = 24;
+    // 1. Drop shadow extrusion under track
+    tracePath(6 * rs);
+    sctx.strokeStyle = "rgba(3, 4, 7, 0.5)";
+    sctx.lineWidth = 24 * rs;
     sctx.lineJoin = "round";
     sctx.stroke();
 
-    // 2. Outer runoff / gravel border
-    tracePath(0);
-    sctx.strokeStyle = isWet ? "#121c29" : "#181e2a";
-    sctx.lineWidth = 22;
-    sctx.stroke();
+    // 2. Sand-coloured gravel strip along the slow zones (corner runoff)
+    currentCircuit.slowZones.forEach((z) => {
+      sctx.beginPath();
+      for (let i = 0; i <= 16; i++) {
+        const u = z.t - z.width * 1.5 + (3 * z.width * i) / 16;
+        const p = sampleTrack(u);
+        const [gx, gy] = toScreen(p.x, p.y, w, h);
+        if (i === 0) sctx.moveTo(gx, gy); else sctx.lineTo(gx, gy);
+      }
+      sctx.strokeStyle = isWet ? "rgba(120, 130, 120, 0.5)" : "rgba(176, 160, 120, 0.5)";
+      sctx.lineWidth = 21 * rs;
+      sctx.lineCap = "round";
+      sctx.stroke();
+    });
 
-    // 3. Pit lane asphalt + amber guide
+    // 3. Pit lane: thin white borders around the asphalt, amber guide kept
     sctx.beginPath();
     currentCircuit.pitPoints.forEach(([px, py], i) => {
       const [sx, sy] = toScreen(px, py, w, h);
       if (i === 0) sctx.moveTo(sx, sy);
       else sctx.lineTo(sx, sy);
     });
-    sctx.strokeStyle = "#1c2230";
-    sctx.lineWidth = 9;
     sctx.lineCap = "round";
     sctx.lineJoin = "round";
+    sctx.strokeStyle = "rgba(226, 232, 242, 0.55)";
+    sctx.lineWidth = 11.5 * rs;
+    sctx.stroke();
+    sctx.strokeStyle = "#1f2636";
+    sctx.lineWidth = 8.6 * rs;
     sctx.stroke();
     sctx.strokeStyle = "rgba(255, 159, 28, 0.7)";
-    sctx.lineWidth = 2;
-    sctx.setLineDash([5, 5]);
+    sctx.lineWidth = 1.8 * rs;
+    sctx.setLineDash([5 * rs, 5 * rs]);
     sctx.stroke();
     sctx.setLineDash([]);
 
-    // 4. Red & white kerbs on slowZones (apexes)
+    // 4. Thin white edge lines and main asphalt
+    tracePath(0);
+    sctx.strokeStyle = "rgba(235, 240, 248, 0.5)";
+    sctx.lineWidth = 15.6 * rs;
+    sctx.stroke();
+    tracePath(0);
+    sctx.strokeStyle = isWet ? "#1c2c40" : "#262d3d";
+    sctx.lineWidth = 13.5 * rs;
+    sctx.stroke();
+
+    // 5. Softer two-tone kerbs on slowZones (apexes)
     currentCircuit.slowZones.forEach((z) => {
       const segs = 12;
       for (let i = 0; i < segs; i++) {
@@ -4836,25 +5389,23 @@
         const [x1, y1] = toScreen(p1.x, p1.y, w, h);
         for (const side of [-1, 1]) {
           sctx.beginPath();
-          sctx.moveTo(x0 + p0.nx * 7.5 * side, y0 + p0.ny * 7.5 * side);
-          sctx.lineTo(x1 + p1.nx * 7.5 * side, y1 + p1.ny * 7.5 * side);
-          sctx.strokeStyle = i % 2 === 0 ? "#e10600" : "#eef2f9";
-          sctx.lineWidth = 2.6;
+          sctx.moveTo(x0 + p0.nx * 8.2 * rs * side, y0 + p0.ny * 8.2 * rs * side);
+          sctx.lineTo(x1 + p1.nx * 8.2 * rs * side, y1 + p1.ny * 8.2 * rs * side);
+          sctx.strokeStyle = i % 2 === 0 ? "#c4322b" : "#dfe5ee";
+          sctx.lineWidth = 3.6 * rs;
           sctx.stroke();
         }
       }
     });
 
-    // 5. Main asphalt surface
+    // 6. Lighter centre of the racing surface and dark rubbered line
     tracePath(0);
-    sctx.strokeStyle = isWet ? "#1c2c40" : "#252c3b";
-    sctx.lineWidth = 13.5;
+    sctx.strokeStyle = isWet ? "rgba(70, 110, 150, 0.35)" : "rgba(60, 68, 86, 0.55)";
+    sctx.lineWidth = 6 * rs;
     sctx.stroke();
-
-    // 6. Rubbered dark racing line
     tracePath(0);
-    sctx.strokeStyle = isWet ? "rgba(120,190,255,0.18)" : "rgba(10,12,16,0.45)";
-    sctx.lineWidth = 4;
+    sctx.strokeStyle = isWet ? "rgba(120,190,255,0.18)" : "rgba(10,12,16,0.4)";
+    sctx.lineWidth = 3.4 * rs;
     sctx.stroke();
 
     // 7. DRS Zones with directional chevrons
@@ -4866,9 +5417,8 @@
         if (i === 0) sctx.moveTo(sx, sy); else sctx.lineTo(sx, sy);
       }
       sctx.strokeStyle = "rgba(0, 229, 160, 0.78)";
-      sctx.lineWidth = 3;
+      sctx.lineWidth = 3 * rs;
       sctx.stroke();
-      // Chevrons along DRS
       for (let k = 1; k <= 4; k++) {
         const pt = sampleTrack(a + (b - a) * (k / 5));
         const [cx, cy] = toScreen(pt.x, pt.y, w, h);
@@ -4876,15 +5426,15 @@
         sctx.translate(cx, cy);
         sctx.rotate(pt.angle);
         sctx.strokeStyle = "#00e5a0";
-        sctx.lineWidth = 1.6;
+        sctx.lineWidth = 1.6 * rs;
         sctx.beginPath();
-        sctx.moveTo(-3, -3.5); sctx.lineTo(2, 0); sctx.lineTo(-3, 3.5);
+        sctx.moveTo(-3 * rs, -3.5 * rs); sctx.lineTo(2 * rs, 0); sctx.lineTo(-3 * rs, 3.5 * rs);
         sctx.stroke();
         sctx.restore();
       }
     });
 
-    // 8. Checkered Start/Finish line
+    // 8. Checkered start/finish line
     const sf = sampleTrack(0);
     const [sfx, sfy] = toScreen(sf.x, sf.y, w, h);
     sctx.save();
@@ -4893,12 +5443,57 @@
     for (let r = 0; r < 6; r++) {
       for (let col = 0; col < 2; col++) {
         sctx.fillStyle = (r + col) % 2 === 0 ? "#ffffff" : "#0b0d12";
-        sctx.fillRect(-3 + col * 3, -9 + r * 3, 3, 3);
+        sctx.fillRect((-3 + col * 3) * rs, (-9 + r * 3) * rs, 3 * rs, 3 * rs);
       }
     }
     sctx.restore();
 
-    // 9. Corner labels inside dark translucent pills
+    // 9. Ten grid slots (5 rows, 2 columns) before the start line
+    for (let r = 0; r < 5; r++) {
+      const gp = sampleTrack(-0.0025 - r * 0.0022);
+      const [gx, gy] = toScreen(gp.x, gp.y, w, h);
+      for (const side of [-1, 1]) {
+        sctx.save();
+        sctx.translate(gx + gp.nx * side * 3.4 * rs, gy + gp.ny * side * 3.4 * rs);
+        sctx.rotate(gp.angle);
+        sctx.fillStyle = "rgba(235, 240, 248, 0.6)";
+        sctx.fillRect(-2.2 * rs, -0.9 * rs, 4.4 * rs, 1.8 * rs);
+        sctx.restore();
+      }
+    }
+
+    // 10. Small grandstand on the main straight, opposite side of the pit lane
+    {
+      const gs = sampleTrack(-0.012);
+      const [gx, gy] = toScreen(gs.x, gs.y, w, h);
+      let near = null, nearD = Infinity;
+      for (let k = 0; k <= 40; k++) {
+        const pp = samplePitLane(k / 40);
+        const [px, py] = toScreen(pp.x, pp.y, w, h);
+        const d = (px - gx) * (px - gx) + (py - gy) * (py - gy);
+        if (d < nearD) { nearD = d; near = [px, py]; }
+      }
+      const pitSide = near && ((near[0] - gx) * gs.nx + (near[1] - gy) * gs.ny) > 0 ? 1 : -1;
+      const cx = gx - gs.nx * pitSide * 24 * rs;
+      const cy = gy - gs.ny * pitSide * 24 * rs;
+      sctx.save();
+      sctx.translate(cx, cy);
+      sctx.rotate(gs.angle);
+      sctx.fillStyle = "#3a4150";
+      sctx.fillRect(-30 * rs, -5 * rs, 60 * rs, 10 * rs);
+      const palette = ["#6b7fa0", "#a55b5b", "#c9a64a", "#5b8f6b", "#7d6aa8"];
+      for (let row = 0; row < 3; row++) {
+        for (let i = 0; i < 14; i++) {
+          sctx.fillStyle = palette[(i + row * 2) % palette.length];
+          sctx.beginPath();
+          sctx.arc((-27 + i * 4.4) * rs, (-3.4 + row * 2.8) * rs, 1.1 * rs, 0, Math.PI * 2);
+          sctx.fill();
+        }
+      }
+      sctx.restore();
+    }
+
+    // 11. Corner labels inside dark translucent pills
     sctx.font = '700 10.5px "Titillium Web", sans-serif';
     sctx.textAlign = "center";
     currentCircuit.labels.forEach((lbl) => {
@@ -4916,23 +5511,43 @@
     });
   }
 
-  function drawF1Car(sx, sy, angle, color, isPlayer, drsActive, isDnf, isWet, secondaryColor) {
+  // Draws every oil puddle (state.oilSpots, set before each frame) on top of the static layer
+  function drawOilSpots(w, h, rs) {
+    if (!state || !state.oilSpots || !state.oilSpots.length) return;
+    const sprite = getOilSprite();
+    for (const o of state.oilSpots) {
+      const pt = sampleTrack(o.u);
+      const [bx, by] = toScreen(pt.x, pt.y, w, h);
+      ctx.save();
+      ctx.translate(bx + pt.nx * o.l * rs, by + pt.ny * o.l * rs);
+      ctx.rotate(pt.angle);
+      ctx.drawImage(sprite, -7.5 * rs, -4.5 * rs, 15 * rs, 9 * rs);
+      ctx.restore();
+    }
+  }
+
+  function drawF1Car(sx, sy, angle, color, isPlayer, drsActive, isDnf, isWet, secondaryColor, fx, rs) {
+    const now = performance.now();
+    // Slipping cars wobble in yaw
+    const yaw = fx === 3 && !isDnf ? Math.sin(now * 0.009) * 0.25 : 0;
     ctx.save();
     ctx.translate(sx, sy);
-    ctx.rotate(angle);
-    const s = isPlayer ? 1.18 : 0.96;
+    ctx.rotate(angle + yaw);
+    const s = (isPlayer ? 1.18 : 0.96) * rs;
     ctx.scale(s, s);
 
-    // Rain spray wake behind car
-    if (isWet && !isDnf) {
-      const spray = ctx.createLinearGradient(-22, 0, -6, 0);
-      spray.addColorStop(0, "rgba(170, 215, 255, 0)");
-      spray.addColorStop(1, "rgba(170, 215, 255, 0.38)");
-      ctx.fillStyle = spray;
-      ctx.beginPath();
-      ctx.moveTo(-6, -3); ctx.lineTo(-22, -6); ctx.lineTo(-22, 6); ctx.lineTo(-6, 3);
-      ctx.closePath();
-      ctx.fill();
+    // Rain spray wake behind car (pre-rendered)
+    if (isWet && !isDnf) ctx.drawImage(getSpraySprite(), -22, -6, 16, 12);
+
+    // Limping / slipping: three light-grey puffs drifting behind
+    if ((fx === 2 || fx === 3) && !isDnf) {
+      for (let i = 0; i < 3; i++) {
+        const t = (now * 0.0012 + i / 3) % 1;
+        ctx.fillStyle = `rgba(205, 210, 220, ${(0.34 * (1 - t)).toFixed(3)})`;
+        ctx.beginPath();
+        ctx.arc(-10 - t * 16, Math.sin(i * 2.1 + now * 0.004) * 1.2, 1.8 + t * 3.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
 
     // Soft 2.5D shadow
@@ -4952,7 +5567,7 @@
     ctx.fillStyle = isDnf ? "#4b5563" : (secondaryColor || color);
     ctx.fillRect(7.4, -4.2, 1.8, 8.4);
 
-    // Tapered F1 chassis + sidepods
+    // Tapered F1 chassis + sidepods, with a thin dark outline
     ctx.beginPath();
     ctx.moveTo(8.5, 0);
     ctx.lineTo(3.5, -2.1);
@@ -4964,32 +5579,45 @@
     ctx.closePath();
     ctx.fillStyle = isDnf ? "#4b5563" : color;
     ctx.fill();
+    ctx.strokeStyle = "rgba(5, 7, 12, 0.9)";
+    ctx.lineWidth = 0.9;
+    ctx.stroke();
     if (isPlayer) {
       ctx.strokeStyle = "#ffffff";
       ctx.lineWidth = 1.1;
       ctx.stroke();
     }
 
-    // Cockpit halo
+    // Cockpit and helmet dot in the secondary livery colour
     ctx.fillStyle = "#0b0e15";
     ctx.beginPath();
     ctx.ellipse(-0.6, 0, 2.2, 1.1, 0, 0, Math.PI * 2);
     ctx.fill();
+    ctx.fillStyle = isDnf ? "#4b5563" : (secondaryColor || "#e5e7eb");
+    ctx.beginPath();
+    ctx.arc(-0.6, 0, 0.95, 0, Math.PI * 2);
+    ctx.fill();
 
-    // Rear wing (glows bright green when DRS open; secondary livery color when closed!)
+    // Rear wing (translucent green glow when DRS open; secondary livery color when closed)
     ctx.fillStyle = drsActive ? "#00e5a0" : (isDnf ? "#ff5b57" : (secondaryColor || "#111622"));
     ctx.fillRect(-8.6, -3.8, 1.8, 7.6);
     if (drsActive) {
-      ctx.shadowColor = "#00e5a0";
-      ctx.shadowBlur = 8;
-      ctx.fillRect(-8.6, -3.8, 1.8, 7.6);
-      ctx.shadowBlur = 0;
+      ctx.fillStyle = "rgba(0, 229, 160, 0.35)";
+      ctx.fillRect(-10.2, -5.2, 3.6, 10.4);
     }
 
     ctx.restore();
   }
 
+  // Oil spots for the 2D/3D views: host and solo read state.oil, guest reads the snapshot copy
+  function oilSpotsNow() {
+    if (!state) return [];
+    if (mpSession.role === "guest") return (state.oilP || []).map(([u, l]) => ({ u, l }));
+    return state.oil.map((o) => ({ u: ((o.prog % 1) + 1) % 1, l: o.lat || 0 }));
+  }
+
   function renderTrack() {
+    if (state) state.oilSpots = oilSpotsNow();
     const rect = canvas.parentElement.getBoundingClientRect();
     const w = rect.width, h = rect.height;
     const isWet = !!(state && state.weather >= 0.25);
@@ -4999,8 +5627,10 @@
       rebuildStaticTrack(w, h, isWet);
     }
 
+    const rs = getViewFit(w, h).rs;
     ctx.clearRect(0, 0, w, h);
     ctx.drawImage(staticTrackCanvas, 0, 0, w, h);
+    drawOilSpots(w, h, rs);
 
     // Safety Car / VSC / Red Flag subtle perimeter pulse
     if (state && (state.safetyCar || state.vsc || state.redFlag)) {
@@ -5020,6 +5650,7 @@
         ctx.save();
         ctx.translate(scx, scy);
         ctx.rotate(scPt.angle);
+        ctx.scale(rs, rs);
         ctx.fillStyle = "#e5e7eb";
         ctx.fillRect(-7, -3.6, 14, 7.2);
         const flash = Math.floor(performance.now() / 180) % 2 === 0;
@@ -5052,6 +5683,7 @@
       }
 
       drawOrder.forEach((c) => {
+        if (c.retired) return;
         let sx, sy, ang = 0;
         if (c.pitState !== "TRACK") {
           let pitFrac = 0.5;
@@ -5067,12 +5699,12 @@
         } else {
           const pt = sampleTrack(c.progress);
           const [bx, by] = toScreen(pt.x, pt.y, w, h);
-          sx = bx + pt.nx * c.lateral;
-          sy = by + pt.ny * c.lateral;
+          sx = bx + pt.nx * c.lateral * rs;
+          sy = by + pt.ny * c.lateral * rs;
           ang = pt.angle;
         }
 
-        drawF1Car(sx, sy, ang, c.color, c.isPlayer, c.drsActive, c.dnf, isWet, c.secondaryColor);
+        drawF1Car(sx, sy, ang, c.color, c.isPlayer, c.drsActive, c.dnf, isWet, c.secondaryColor, fxOf(c), rs);
 
         // Blue flag icon above lapped car (or leader lapping player's car)
         if (blueFlagIds.has(c.id)) {
@@ -5118,8 +5750,8 @@
           const t = Math.min(1, (nowMs - ex.bornAt) / ex.durationMs);
           const pt = sampleTrack(ex.progress);
           const [bx, by] = toScreen(pt.x, pt.y, w, h);
-          const exX = bx + pt.nx * ex.lateral;
-          const exY = by + pt.ny * ex.lateral;
+          const exX = bx + pt.nx * ex.lateral * rs;
+          const exY = by + pt.ny * ex.lateral * rs;
           const r = 6 + t * 34;
           const alpha = Math.max(0, 1 - t);
           ctx.save();
@@ -5461,6 +6093,7 @@
       phase: state.phase || "LIGHTS",
       raceTime: +(state.raceTime || 0).toFixed(2),
       reverseTop8: ruleOn("reverseTop8"),
+      qPick: state.qPick ? Math.ceil(state.qPick.left) : 0,
       extras: curExtras(),
       circuitId: currentCircuit.id,
       gameMode,
@@ -5497,6 +6130,9 @@
         experience: c.experience,
         traits: c.traits,
         plan: c.isRemoteHuman ? c.plan : null,
+        gpen: c.gpen || 0,
+        pu: c.isRemoteHuman && c.pu ? { h: c.pu.h.map((x) => Math.round(x)), mode: c.pu.mode } : null,
+        retired: !!c.retired,
         morale: c.morale,
         gridPos: c.gridPos,
         progress: +c.progress.toFixed(5),
@@ -5520,6 +6156,8 @@
         _qCls1: c._qCls1 || "s-yellow",
         _qCls2: c._qCls2 || "s-yellow",
         _qCls3: c._qCls3 || "s-yellow",
+        qRisk: c.qRisk || "normal",
+        _qErr: !!c._qErr,
       })),
     });
   }
@@ -5544,8 +6182,11 @@
       fastestLap: serializeFastestLap(state.fastestLap),
       guestT34Ammo: ammoOf("guest"),
       gdec: FMRace.sanitizeDecision(state.dec.guest),
+      pu: state.cars.filter((c) => c.isRemoteHuman && c.pu).map((c) => [c.id, c.pu.mode, c.retireQ ? 1 : 0, ...c.pu.h.map((x) => Math.round(x))]),
+      rq: state.cars.filter((c) => c.isRemoteHuman && c.retireQ).map((c) => c.id),
       gOil: state.oilUsed[mpSession.mpMode === "coop" ? selectedTeamId : mpSession.guestTeamId] ? 0 : 1,
       oilN: Math.min(14, state.oil.length),
+      oilP: state.oil.slice(0, 14).map((o) => [+(((o.prog % 1) + 1) % 1).toFixed(4), Math.round((o.lat || 0) * 10) / 10]),
       tail: !!state.tail,
       hadRain: !!state.hadRain,
       used: state.cars.filter((c) => c.isPlayer || c.isRemoteHuman).map((c) => [c.id, [...c.usedCompounds]]),
@@ -5575,6 +6216,7 @@
         +(c.defendCd || 0).toFixed(2),
         carFx(c),
         Math.round(c.fiaTimePenalty || 0),
+        c.ersFlow || 0,
       ]),
     });
   }
@@ -5592,6 +6234,7 @@
         dnf: !!c.dnf,
         dsq: !!c.dsq,
         dnfReason: c.dnfReason || "",
+        retired: !!c.retired,
         finishTime: +(c.finishTime || 0).toFixed(3),
         finished: !!c.finished,
         pitCount: c.pitCount || 0,
@@ -5739,6 +6382,9 @@
           complainCooldown: 0,
           _netSpeed: ci._lastLapSpeed || 0,
           ...newCarFields(),
+          pu: ci.pu || null,
+          gpen: ci.gpen || 0,
+          retired: !!ci.retired,
           wearMult: Math.min(2, Math.max(0.3, Number(ci.wearMult) || 1)),
         };
       });
@@ -5751,10 +6397,12 @@
 
       const wp = msg.weatherPlan || FMPlanner.buildWeatherCurve(cir, localTeam);
       const targetPhase = msg.phase || "LIGHTS";
+      const guestPick = targetPhase === "QUALY" && msg.qPick > 0 ? { left: msg.qPick, host: false, sent: false } : null;
       state = {
         syncEpoch: msg.syncEpoch || 1,
         _reverseTop8: !!msg.reverseTop8,
         _snapN: msg.n || 0,
+        qPick: guestPick,
         cars,
         raceTime: msg.raceTime || 0,
         phase: targetPhase,
@@ -5864,8 +6512,21 @@
       state.dec = { host: null, guest: msg.gdec || null };
       state.gOil = msg.gOil === 0 ? 0 : 1;
       state.oilN = msg.oilN || 0;
+      state.oilP = msg.oilP || [];
       state.tail = !!msg.tail;
       state.hadRain = !!msg.hadRain;
+      // Power unit: own cars keep the optimistic values for a moment after a command
+      (msg.pu || []).forEach(([id, mode, , ...h]) => {
+        const car = state.cars.find((c) => c.id === id);
+        if (!car) return;
+        const hh = h.slice(0, 6);
+        if (car.pu && car._optimisticUntil && performance.now() < car._optimisticUntil) car.pu.h = hh;
+        else car.pu = { h: hh, s: hh.slice(), mode: ["save", "std", "max"].includes(mode) ? mode : "std" };
+      });
+      const rq = msg.rq || [];
+      state.cars.forEach((car) => {
+        if (car.isPlayer && !(car._optimisticUntil && performance.now() < car._optimisticUntil)) car.retireQ = rq.includes(car.id);
+      });
       (msg.used || []).forEach(([id, tires]) => {
         const car = state.cars.find((c) => c.id === id);
         if (car) car.usedCompounds = new Set(tires);
@@ -5930,7 +6591,7 @@
           id, progress, lateral, lap, tire, tireLife, ers, pitState, pitTimer,
           pitCount, drsActive, dnf, dnfReason, paceMode, ersMode, nextTire,
           pitQueued, holdPosition, lettingPassTimer, lastLapSpeed, tireHeat,
-          defendLeft, defendCd, fxCode, fiaPen,
+          defendLeft, defendCd, fxCode, fiaPen, ersFlow,
         ] = tuple;
         const c = state.cars.find((x) => x.id === id);
         if (!c) return;
@@ -5963,6 +6624,7 @@
         c.defendCd = defendCd || 0;
         c.fx = fxCode | 0;
         c.fiaTimePenalty = fiaPen || 0;
+        c.ersFlow = ersFlow || 0;
 
         if (!c.isPlayer || !c._optimisticUntil || nowMs > c._optimisticUntil) {
           c.paceMode = paceMode;
@@ -5990,7 +6652,7 @@
       }
     } else if (msg.type === "PLAYER_CMD" && mpSession.role === "host" && state) {
       const targetCar = state.cars.find((x) => x.id === msg.carId);
-      const known = ["pace", "ers", "nextTire", "box", "hold", "order", "t34", "rfTire", "defend", "oil", "dec"].includes(msg.cmd);
+      const known = ["pace", "ers", "nextTire", "box", "hold", "order", "t34", "rfTire", "defend", "oil", "dec", "engine", "retire", "qrisk", "qgo"].includes(msg.cmd);
       if (targetCar && isRemoteHumanCar(targetCar) && known) {
         logCmd(targetCar, msg.cmd, msg.val, "guest_remote");
         applyPlayerCommand(targetCar, msg.cmd, msg.val);
@@ -6012,6 +6674,7 @@
         c.dnf = !!res.dnf;
         c.dsq = !!res.dsq;
         c.dnfReason = res.dnfReason || "";
+        c.retired = res.retired === true;
         c.finishTime = res.finishTime;
         c.finished = res.finished;
         c.pitCount = res.pitCount;
@@ -6313,8 +6976,8 @@
   // ===== RACE CHECKPOINT (stored in the career save, so a reload resumes the GP) =====
   const CKPT_STATE_NUM = ["raceTime", "weather", "trackRubber", "scTimer", "scTotalDuration", "lastNeutralEndTime", "lastLoggedLap", "tailT"];
   const CKPT_STATE_BOOL = ["hadRain", "safetyCar", "vsc", "scUnlapped", "scUsed", "vscUsed", "redFlag", "redFlagUsed", "tail"];
-  const CKPT_NUM = ["gridPos", "qualiScore", "progress", "lap", "lapStartTime", "lastLapTime", "bestLapTime", "tireLife", "tireHeat", "ers", "pitTimer", "pitStopDuration", "pitCount", "lateral", "targetLateral", "finishTime", "lettingPassTimer", "orderCooldown", "complainCooldown", "aiPitLap", "lastAiDecisionLap", "fiaTimePenalty", "aiT34Ammo", "morale", "pitEnterTime", "pitEnterPos", "pitEnterGap", "_lastLapSpeed", "_qualyTime", "_qS1", "_qS2", "_qS3", "_qRevealTick", "defendLeft", "defendCd", "slipLeft", "easeLeft", "limpLeft", "stuckT"];
-  const CKPT_BOOL = ["pitQueued", "wasPitOutLap", "doubleStacked", "pitBotched", "finished", "dnf", "dsq", "punctured", "warnedTire", "holdPosition", "evEng", "evLim"];
+  const CKPT_NUM = ["gridPos", "qualiScore", "progress", "lap", "lapStartTime", "lastLapTime", "bestLapTime", "tireLife", "tireHeat", "ers", "pitTimer", "pitStopDuration", "pitCount", "lateral", "targetLateral", "finishTime", "lettingPassTimer", "orderCooldown", "complainCooldown", "aiPitLap", "lastAiDecisionLap", "fiaTimePenalty", "aiT34Ammo", "morale", "pitEnterTime", "pitEnterPos", "pitEnterGap", "_lastLapSpeed", "_qualyTime", "_qS1", "_qS2", "_qS3", "_qRevealTick", "_qU1", "_qU2", "defendLeft", "defendCd", "slipLeft", "easeLeft", "limpLeft", "stuckT"];
+  const CKPT_BOOL = ["pitQueued", "wasPitOutLap", "doubleStacked", "pitBotched", "finished", "dnf", "dsq", "punctured", "warnedTire", "holdPosition", "evEng", "evLim", "retireQ", "retired", "_qErr"];
   const CKPT_PHASES = ["LIGHTS", "QUALY", "RACING", "RED_FLAG"];
   const CKPT_PACE = ["normal", "push", "save"];
   const CKPT_ERS = ["attack", "harvest", "neutral"];
@@ -6340,12 +7003,14 @@
       o.nextTire = c.nextTire;
       o.paceMode = c.paceMode;
       o.ersMode = c.ersMode;
+      o.qRisk = c.qRisk || "normal";
       o.pitState = c.pitState;
       o.dnfReason = c.dnfReason || "";
       o.used = Array.from(c.usedCompounds || []);
       ["_qCls1", "_qCls2", "_qCls3"].forEach((k) => { if (c[k]) o[k] = c[k]; });
       if (c.isPlayer && c.plan) o.plan = c.plan;
       o.asked = (c.asked || []).slice(-40);
+      if (c.pu) o.pu = { h: [...c.pu.h], s: [...c.pu.s], mode: c.pu.mode };
       return o;
     });
     return {
@@ -6446,11 +7111,13 @@
       ordered.push(c);
       CKPT_NUM.forEach((k) => { if (typeof o[k] === "number" && Number.isFinite(o[k])) c[k] = o[k]; });
       CKPT_BOOL.forEach((k) => { if (typeof o[k] === "boolean") c[k] = o[k]; });
+      if (c.pu && o.pu) { const p = FMRace.sanitizePuLive(o.pu); if (p) c.pu = p; }
       if (isTireKey(o.tire)) c.tire = o.tire;
       if (isTireKey(o.nextTire)) c.nextTire = o.nextTire;
       if (Array.isArray(o.used)) c.usedCompounds = new Set(o.used.filter(isTireKey));
       if (CKPT_PACE.includes(o.paceMode)) c.paceMode = o.paceMode;
       if (CKPT_ERS.includes(o.ersMode)) c.ersMode = o.ersMode;
+      if (["safe", "normal", "limit"].includes(o.qRisk)) c.qRisk = o.qRisk;
       if (CKPT_PIT.includes(o.pitState)) c.pitState = o.pitState;
       if (typeof o.dnfReason === "string" && core) c.dnfReason = core.cleanText(o.dnfReason, 60);
       ["_qCls1", "_qCls2", "_qCls3"].forEach((k) => { if (CKPT_QCLS.includes(o[k])) c[k] = o[k]; });
@@ -6845,6 +7512,17 @@
         }
       }
     }
+    // One-shot cues for the player's car: wheel gun on entering the pit box, skid when slipping
+    if (window.FMAudio && state && state.phase === "RACING") {
+      for (const c of state.cars) {
+        if (!c.isPlayer) continue;
+        if (c.pitState === "PIT_BOX" && c._sndPit !== "PIT_BOX" && typeof FMAudio.playWheelGun === "function") FMAudio.playWheelGun();
+        c._sndPit = c.pitState;
+        const fxNow = fxOf(c);
+        if (fxNow === 3 && c._sndFx !== 3 && typeof FMAudio.playSkid === "function") FMAudio.playSkid();
+        c._sndFx = fxNow;
+      }
+    }
     const droneActive = !!(state && state.phase === "RACING" && !state.paused && effSpeed > 0 && setupModal.classList.contains("hidden") && resultsModal.classList.contains("hidden"));
     if (window.FMAudio) {
       if (typeof FMAudio.updateRaceAudio === "function") {
@@ -6891,6 +7569,7 @@
             inPitBox: !!(focusCar && focusCar.pitState === "PIT_BOX"),
             flyByCount,
             flyByFast: !(state.safetyCar || state.vsc),
+            nearStraight: focusFrac > 0.94 || focusFrac < 0.05,
           });
         }
       } else {
@@ -6903,6 +7582,7 @@
       }
     }
     if (viewMode === "3d" && window.FMView3D) {
+      if (state) state.oilSpots = oilSpotsNow();
       FMView3D.render(state, currentCircuit, trackLUT, sampleTrack, samplePitLane, getSortedCars);
     } else {
       renderTrack();
@@ -6958,7 +7638,15 @@
   setViewMode(window.THREE && window.FMView3D ? "3d" : "2d");
   if (window.FMNet2P) fmLog("attachNet", window.FMNet2P);
   if (window.FMLobbyUI) FMLobbyUI.init(lobbyActions);
-  FMMenus.init({ on: onMenuAct });
+  FMMenus.init({
+    on: onMenuAct,
+    onInput: (id, val) => {
+      if (!window.FMAudio) return;
+      const lvl = Math.min(100, Math.max(0, val)) / 100;
+      if (id === "general") FMAudio.setVolume(lvl);
+      else if (id === "engine") FMAudio.setEngineVolume(lvl);
+    },
+  });
   loadPrefs();
   if (prefs.extras) quickExtras = prefs.extras;
   if (prefs.cfg) newCfg = prefs.cfg;

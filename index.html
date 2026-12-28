@@ -13,9 +13,9 @@
   <link rel="icon" type="image/svg+xml" href="icon.svg" />
   <meta name="theme-color" content="#0b0e15" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
-  <link rel="stylesheet" href="style.css?v=12" />
-  <link rel="stylesheet" href="menus.css?v=12" />
-  <link rel="stylesheet" href="race.css?v=12" />
+  <link rel="stylesheet" href="style.css?v=14" />
+  <link rel="stylesheet" href="menus.css?v=14" />
+  <link rel="stylesheet" href="race.css?v=14" />
 </head>
 <body>
   <!-- TOP BROADCAST BAR -->
@@ -422,8 +422,10 @@
         <span class="wiz-radar-badge" id="qualy-status-pill">En curso</span>
       </div>
       <div class="qualy-rule-banner hidden" id="qualy-rule-banner"></div>
+      <div id="qualy-pick" class="qualy-pick hidden"></div>
       <div class="qualy-grid-list" id="qualy-grid-list"></div>
       <div class="modal-footer" style="justify-content:space-between">
+        <button class="btn-ghost hidden" id="btn-qualy-leave">Salir de la sala</button>
         <button class="btn-ghost" id="btn-qualy-skip">Saltar a la salida</button>
         <button class="btn-primary hidden" id="btn-qualy-launch">🚦 Ir a la parrilla</button>
       </div>
@@ -499,19 +501,19 @@
 
   <div class="lb-toast" id="lb-toast" role="status" aria-live="polite"></div>
 
-  <script src="logger.js?v=12"></script>
+  <script src="logger.js?v=14"></script>
   <script src="vendor/three.min.js"></script>
   <script src="vendor/peerjs.min.js"></script>
-  <script src="data.js?v=12"></script>
-  <script src="audio.js?v=12"></script>
-  <script src="planner.js?v=12"></script>
-  <script src="view3d.js?v=12"></script>
-  <script src="net2p.js?v=12"></script>
-  <script src="rules.js?v=12"></script>
-  <script src="race.js?v=12"></script>
-  <script src="lobby-core.js?v=12"></script>
-  <script src="menus.js?v=12"></script>
-  <script src="lobby-ui.js?v=12"></script>
-  <script src="engine.js?v=12"></script>
+  <script src="data.js?v=14"></script>
+  <script src="audio.js?v=14"></script>
+  <script src="planner.js?v=14"></script>
+  <script src="view3d.js?v=14"></script>
+  <script src="net2p.js?v=14"></script>
+  <script src="rules.js?v=14"></script>
+  <script src="race.js?v=14"></script>
+  <script src="lobby-core.js?v=14"></script>
+  <script src="menus.js?v=14"></script>
+  <script src="lobby-ui.js?v=14"></script>
+  <script src="engine.js?v=14"></script>
 </body>
 </html>

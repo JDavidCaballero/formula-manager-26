@@ -119,6 +119,7 @@
         pitSkill: t.pitSkill,
         strategyIQ: t.strategyIQ,
         greyPartId: null,
+        ...(cfg.mgmt ? { pu: [newPu(), newPu()], puFund: 1 } : {}),
       };
       for (const d of t.drivers || []) driverPts[d.code] = 0;
     }
@@ -262,6 +263,7 @@
       career.mp = mp;
       return career;
     }
+    ensurePu(career);
     const teams = Array.isArray(o.teams) ? o.teams : teamsList();
     const teamOf = (id) => teams.find((t) => t.id === id) || null;
     const hostTeamId = o.hostTeamId;
@@ -336,6 +338,231 @@
     };
   }
 
+  // ---------- Components ----------
+
+  const PARTS = ["ice", "tc", "mgu", "bat", "ecu", "gbx"];
+  const PU = {
+    cost: [0.6, 0.35, 0.35, 0.3, 0.2, 0.4],
+    wear: [17, 16, 14, 13, 10, 18],
+    perf: [2.2, 1.4, 0, 0, 0, 1.0],
+    share: [0.3, 0.2, 0.12, 0.1, 0.12, 0.16],
+    fixShare: 0.45,
+    fixAdd: 30,
+    fixMax: 80,
+    penStep: 5,
+    penMax: 4,
+    back: 99,
+    distM: 0.35,
+  };
+  const PART_INFO = [
+    { id: "ice", icon: "🔥", name: "Motor de combustión", short: "ICE", desc: "Potencia. Gastado, el auto pierde ritmo." },
+    { id: "tc", icon: "🌀", name: "Turbo", short: "TC", desc: "Potencia en rectas y altura." },
+    { id: "mgu", icon: "⚡", name: "Híbrido (MGU)", short: "MGU", desc: "Recarga la batería al frenar." },
+    { id: "bat", icon: "🔋", name: "Batería", short: "BAT", desc: "Cuánta energía cabe." },
+    { id: "ecu", icon: "🧠", name: "Electrónica", short: "ECU", desc: "Avisos y fallos de motor." },
+    { id: "gbx", icon: "⚙️", name: "Caja de cambios", short: "CAJA", desc: "Aceleración y abandonos." },
+  ];
+  // Per circuit: [engine load, gearbox load]
+  const PU_LOAD = {
+    monza: [1.25, 1],
+    baku: [1.2, 1.1],
+    spa: [1.2, 1],
+    lasvegas: [1.2, 1],
+    jeddah: [1.2, 1],
+    mexico: [1.15, 1],
+    bahrain: [1.1, 1],
+    montreal: [1.1, 1.15],
+    shanghai: [1.05, 1],
+    austria: [1.05, 1],
+    silverstone: [1.05, 1],
+    interlagos: [1.05, 1],
+    austin: [1, 1.05],
+    barcelona: [0.95, 1],
+    zandvoort: [0.85, 1],
+    hungary: [0.8, 1.1],
+    singapore: [0.8, 1.2],
+    monaco: [0.7, 1.25],
+  };
+
+  const puLoad = (circuitId) => (own(PU_LOAD, circuitId) ? PU_LOAD[circuitId] : [1, 1]);
+  const puQuota = (len) => (len <= 5 ? 2 : len <= 15 ? 3 : 5);
+  const puWearScale = (len) => (len <= 5 ? 1.3 : len <= 15 ? 1 : 0.85);
+  const carFactor = (perf) => clamp(1 + (perf - 86) * 0.04, 0.7, 1.5);
+
+  // One set = one power unit per car: fitted (h) and spare (s) health per part.
+  function newPu() {
+    const six = (v) => PARTS.map(() => v);
+    return { h: six(100), s: six(null), hf: six(0), sf: six(0), u: six(1), pen: 0 };
+  }
+
+  function sanitizePu(raw) {
+    if (!Array.isArray(raw) || raw.length !== 2 || !raw.every(isObj)) return [newPu(), newPu()];
+    const arr = (v, f) => PARTS.map((_, i) => f(Array.isArray(v) ? v[i] : undefined));
+    const flag = (v) => (v === 1 ? 1 : 0);
+    return raw.map((x) => ({
+      h: arr(x.h, (v) => num(v, 0, 100, 100)),
+      s: arr(x.s, (v) => num(v, 0, 100, null)),
+      hf: arr(x.hf, flag),
+      sf: arr(x.sf, flag),
+      u: arr(x.u, (v) => Math.round(num(v, 1, 20, 1))),
+      pen: Math.round(num(x.pen, 0, 12, 0)),
+    }));
+  }
+
+  function ensurePu(career) {
+    if (!career || !career.mgmt || !career.teamsDev) return career;
+    for (const id of Object.keys(career.teamsDev)) {
+      const d = career.teamsDev[id];
+      if (!Array.isArray(d.pu) || d.pu.length !== 2) {
+        d.pu = [newPu(), newPu()];
+        d.puFund = 1;
+      }
+    }
+    return career;
+  }
+
+  function puOf(career, teamId, idx) {
+    if (!career || !career.mgmt || !career.teamsDev) return null;
+    const d = career.teamsDev[teamId];
+    if (!d || !Array.isArray(d.pu) || d.pu.length !== 2) return null;
+    return d.pu[idx] || null;
+  }
+
+  // ---- Physics (pure) ----
+
+  function puLoss(h) {
+    return PARTS.reduce((t, _, i) => t + PU.perf[i] * clamp((75 - h[i]) / 75, 0, 1), 0);
+  }
+  const puPartRisk = (x) => 0.7 + 22 * Math.pow(1 - x / 100, 4);
+  function puRisk(h) {
+    return PARTS.reduce((t, _, i) => t + PU.share[i] * puPartRisk(h[i]), 0);
+  }
+  function puWorst(h) {
+    let w = 0;
+    for (let i = 1; i < h.length; i++) if (h[i] < h[w]) w = i;
+    return w;
+  }
+  function puFailPart(h, rnd = Math.random) {
+    const w = PARTS.map((_, i) => PU.share[i] * puPartRisk(h[i]));
+    let r = rnd() * w.reduce((a, b) => a + b, 0);
+    for (let i = 0; i < w.length; i++) {
+      r -= w[i];
+      if (r <= 0) return i;
+    }
+    return w.length - 1;
+  }
+  // Health lost over a full race at normal pace.
+  function puWearRate(i, circuitId, len) {
+    const load = puLoad(circuitId);
+    const f = i === 4 ? 1 : i === 5 ? load[1] : load[0];
+    return PU.wear[i] * puWearScale(len) * f;
+  }
+  const puPlaces = (pen) => (pen <= 0 ? 0 : pen >= PU.penMax ? PU.back : pen * PU.penStep);
+
+  // ---- Costs and actions ----
+
+  function puPartCost(career, teamId, op, part) {
+    if (op === "swap") return 0;
+    const dev = career.teamsDev && career.teamsDev[teamId];
+    const base = PU.cost[part] * carFactor(dev ? dev.carPerf : 86);
+    return r2(op === "fix" ? base * PU.fixShare : base);
+  }
+
+  // Applies one part action to a set. Payment is done by the caller; returns the act cost.
+  function puDo(career, teamId, idx, op, part) {
+    const set = puOf(career, teamId, idx);
+    if (!set) return 0;
+    const i = part;
+    if (op === "swap") {
+      [set.h[i], set.s[i]] = [set.s[i], set.h[i]];
+      [set.hf[i], set.sf[i]] = [set.sf[i], set.hf[i]];
+    } else if (op === "fix") {
+      set.h[i] = Math.min(PU.fixMax, set.h[i] + PU.fixAdd);
+      set.hf[i] = 1;
+    } else {
+      if (set.s[i] === null || set.h[i] > set.s[i]) {
+        set.s[i] = set.h[i];
+        set.sf[i] = set.hf[i];
+      }
+      set.h[i] = 100;
+      set.hf[i] = 0;
+      if (set.u[i] >= puQuota(career.seasonLen)) set.pen += 1;
+      set.u[i] += 1;
+    }
+    return puPartCost(career, teamId, op, i);
+  }
+
+  // Plan for one car. Does not mutate.
+  function puAdvice(career, teamId, idx, money) {
+    const set = puOf(career, teamId, idx);
+    if (!set) return { acts: [], costM: 0 };
+    const round = career.gpDone ? career.roundIdx + 1 : career.roundIdx;
+    const cal = career.calendarIds || [];
+    const len = cal.length;
+    const left = Math.max(1, len - round);
+    const circuit = cal[Math.min(round, len - 1)];
+    const seasonLen = career.seasonLen;
+    const quota = puQuota(seasonLen);
+    const planU = set.u.slice();
+    const acts = [];
+    let total = 0;
+    let planPen = 0;
+    const order = PARTS.map((_, i) => i).sort((a, b) => set.h[a] - set.h[b]);
+    for (const i of order) {
+      const h = set.h[i];
+      const rate = puWearRate(i, circuit, seasonLen);
+      const next = h - rate;
+      const avg = PU.wear[i] * puWearScale(seasonLen);
+      if (!(h < 38 || next < 14)) continue;
+      if (h - avg * left > 6 && next >= 14) continue;
+      const fits = (c) => total + c <= money + 1e-9;
+      const newCost = puPartCost(career, teamId, "new", i);
+      let op = null;
+      if (set.s[i] !== null && set.s[i] >= h + 18 && set.s[i] - rate >= 14) op = "swap";
+      else if (planU[i] < quota && fits(newCost)) op = "new";
+      else if (!set.hf[i] && h < PU.fixMax && fits(puPartCost(career, teamId, "fix", i))) op = "fix";
+      else if (next < 4 && fits(newCost) && set.pen + planPen < 2) op = "new";
+      if (!op) continue;
+      if (op === "new") {
+        if (planU[i] >= quota) planPen += 1;
+        planU[i] += 1;
+      }
+      total = r2(total + puPartCost(career, teamId, op, i));
+      acts.push({ op, part: i });
+    }
+    return { acts, costM: r2(total) };
+  }
+
+  // AI teams: add this GP's maintenance money and buy what the advice says. activeIds: teams run by a human
+  // right now (default: every team with an account); a human team left to the AI is maintained too.
+  function maintainAI(career, activeIds = null) {
+    const out = [];
+    if (!career || !career.mgmt) return out;
+    ensurePu(career);
+    const owned = new Set(activeIds || Object.values(career.accounts || {}).filter(Boolean).map((a) => a.teamId));
+    for (const id of Object.keys(career.teamsDev)) {
+      if (owned.has(id)) continue;
+      const dev = career.teamsDev[id];
+      dev.puFund = r2(Math.min(4, (dev.puFund ?? 1) + 0.8 * carFactor(dev.carPerf)));
+      for (const idx of [0, 1]) {
+        const plan = puAdvice(career, id, idx, dev.puFund);
+        for (const a of plan.acts) dev.puFund = r2(dev.puFund - puDo(career, id, idx, a.op, a.part));
+        if (plan.acts.length) out.push({ teamId: id, idx, acts: plan.acts });
+      }
+    }
+    return out;
+  }
+
+  // Writes the end-of-race health of a set and clears its penalties.
+  function puFinish(career, teamId, idx, h) {
+    const set = puOf(career, teamId, idx);
+    if (!set) return;
+    if (Array.isArray(h) && h.length === PARTS.length) {
+      set.h = PARTS.map((_, i) => r1(num(h[i], 0, 100, set.h[i])));
+    }
+    set.pen = 0;
+  }
+
   // ---------- Purchases ----------
 
   function parseAct(act) {
@@ -352,6 +579,10 @@
     if ((m = /^bribe-(yes|no)-([0-2])$/.exec(act))) return { t: "council", yes: m[1] === "yes", i: Number(m[2]) };
     if ((m = /^market-([A-Za-z0-9_\-]+)$/.exec(act))) return { t: "market", id: m[1] };
     if ((m = /^vote-([0-2])-(yes|no)$/.exec(act))) return { t: "vote", i: Number(m[1]), choice: m[2] };
+    if ((m = /^pu-(new|fix|swap)-([01])-(ice|tc|mgu|bat|ecu|gbx)$/.exec(act))) {
+      return { t: "pu", op: m[1], idx: Number(m[2]), part: PARTS.indexOf(m[3]) };
+    }
+    if ((m = /^pu-auto-([01])$/.exec(act))) return { t: "puauto", idx: Number(m[1]) };
     return null;
   }
 
@@ -450,6 +681,24 @@
       if (!career.council.picks[p.i]) return out("unknown", 0);
       return fin(null, 0);
     }
+    if (p.t === "pu") {
+      if (!acc.cars.includes(p.idx)) return out("not_allowed", 0);
+      const set = puOf(career, acc.teamId, p.idx);
+      if (!set) return out("not_allowed", 0);
+      const i = p.part;
+      let pre = null;
+      if (p.op === "new" && set.h[i] >= 95) pre = "maxed";
+      if (p.op === "fix") pre = set.hf[i] ? "already_fixed" : set.h[i] >= PU.fixMax ? "maxed" : null;
+      if (p.op === "swap" && set.s[i] === null) pre = "no_spare";
+      const q = fin(pre, puPartCost(career, acc.teamId, p.op, i));
+      return { ...q, pen: p.op === "new" && set.u[i] >= puQuota(career.seasonLen) };
+    }
+    if (p.t === "puauto") {
+      if (!acc.cars.includes(p.idx) || !puOf(career, acc.teamId, p.idx)) return out("not_allowed", 0);
+      const plan = puAdvice(career, acc.teamId, p.idx, acc.budgetM);
+      if (plan.acts.length === 0) return out("nothing", 0);
+      return fin(null, plan.costM);
+    }
     return out("unknown", 0);
   }
 
@@ -537,6 +786,15 @@
           if (offer.kind === "radar") acc.intel = true;
           if (offer.kind === "tires") acc.softWear = true;
         }
+        break;
+      }
+      case "pu":
+        puDo(career, acc.teamId, p.idx, p.op, p.part);
+        break;
+      case "puauto": {
+        // Budget is already debited; plan with the money available before the purchase.
+        const plan = puAdvice(career, acc.teamId, p.idx, r2(acc.budgetM + q.costM));
+        for (const a of plan.acts) puDo(career, acc.teamId, p.idx, a.op, a.part);
         break;
       }
       case "vote":
@@ -655,7 +913,11 @@
     };
     const sp = sponsors().find((x) => x.id === acc.sponsorId) || null;
     const sponsorMet = !!sp && met[sp.id] === true;
-    const prizeM = r2((1.8 + 0.07 * points) * s * share);
+    let prizeM = r2((2.4 + 0.07 * points) * s * share);
+    const retirees = entries.filter((e) => e.retired && !e.half).length;
+    const prizeBefore = prizeM;
+    prizeM = Math.max(0, r2(prizeM - PU.distM * s * retirees));
+    const retireM = r2(prizeBefore - prizeM);
     const sponsorM = sponsorMet ? r2(sp.rewardM * s * share) : 0;
     const salaries = 0.25 * (acc.staff.tech + acc.staff.strat + acc.staff.pit);
     const costsM = r2(0.5 * share + salaries);
@@ -664,7 +926,7 @@
     for (const idx of acc.cars) {
       const e = entries.find((x) => x.driverIdx === idx);
       if (!e) continue;
-      let d = e.dnf ? -5 : e.pos <= 3 ? 10 : e.pos <= 10 ? 4 : 0;
+      let d = e.retired ? -3 : e.dnf ? -5 : e.pos <= 3 ? 10 : e.pos <= 10 ? 4 : 0;
       if (acc.cars.length === 2 && acc.carBonus[idx] < acc.carBonus[1 - idx]) d += e.jealous ? -14 : -7;
       acc.morale[idx] = clamp(Math.round(acc.morale[idx] + d), 5, 100);
     }
@@ -691,6 +953,18 @@
     acc.softWear = false;
     acc.offers = career.shady ? rollOffers(career, rng) : [];
 
+    const pu = [];
+    for (const idx of acc.cars) {
+      const e = entries.find((x) => x.driverIdx === idx);
+      if (!e || !e.pu) continue;
+      const st = e.pu.start;
+      const en = e.pu.end;
+      const loss = r1(st.reduce((t, v, k) => t + (v - en[k]), 0) / PARTS.length);
+      const part = puWorst(en);
+      pu.push({ i: idx, loss, part, h: Math.round(en[part]), retired: !!e.retired });
+      puFinish(career, acc.teamId, idx, en);
+    }
+
     const report = {
       points: r2(points),
       prizeM,
@@ -702,6 +976,8 @@
       inspection: { kind: ins.kind, amountM: ins.amountM, partId: ins.partId },
       probe,
       suspicion: acc.suspicion,
+      pu,
+      retireM,
     };
     career.lastGp[who] = report;
     return report;
@@ -835,6 +1111,13 @@
       a.tipTeamId = null;
     }
 
+    if (career.mgmt) {
+      for (const id of Object.keys(career.teamsDev)) {
+        career.teamsDev[id].pu = [newPu(), newPu()];
+        career.teamsDev[id].puFund = 1;
+      }
+    }
+
     career.season += 1;
     career.roundIdx = 0;
     for (const k of Object.keys(career.teamPts)) career.teamPts[k] = 0;
@@ -953,6 +1236,19 @@
       },
       probe: r.probe === true,
       suspicion: num(r.suspicion, 0, 100, 0),
+      pu: Array.isArray(r.pu)
+        ? r.pu
+            .slice(0, 2)
+            .filter(isObj)
+            .map((p) => ({
+              i: p.i === 1 ? 1 : 0,
+              loss: num(p.loss, 0, 100, 0),
+              part: Math.round(num(p.part, 0, 5, 0)),
+              h: Math.round(num(p.h, 0, 100, 0)),
+              retired: p.retired === true,
+            }))
+        : [],
+      retireM: num(r.retireM, 0, 100, 0),
     };
   }
 
@@ -1031,6 +1327,10 @@
           strategyIQ: num(d.strategyIQ, 0, 99, 80),
           greyPartId: greyOk(d.greyPartId) ? d.greyPartId : null,
         };
+        if (cfg.mgmt) {
+          teamsDev[id].pu = sanitizePu(d.pu);
+          teamsDev[id].puFund = num(d.puFund, 0, 4, 1);
+        }
       }
     }
     if (cfg.mgmt && Object.keys(teamsDev).length === 0) return null;
@@ -1190,6 +1490,26 @@
     sanitizeCareer,
     migrateChampionship,
     migrateBinotto,
+    PARTS,
+    PART_INFO,
+    PU,
+    puLoad,
+    puQuota,
+    puWearScale,
+    newPu,
+    ensurePu,
+    puOf,
+    puLoss,
+    puRisk,
+    puPartRisk,
+    puWorst,
+    puFailPart,
+    puWearRate,
+    puPlaces,
+    puAdvice,
+    maintainAI,
+    puFinish,
+    puPartCost,
   };
 
   if (typeof window !== "undefined") window.FMRules = API;

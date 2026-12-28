@@ -17,7 +17,7 @@ Formas de abrir / compartir:
 | `index.html` | Layout Broadcast 3 columnas + PWA manifest/icon + Wizard de 3 pasos + Modales (Resultados + Gráfica, Tabla WDC/WCC, Bandera Roja, Re-planificador en vivo, Pausa, **Hub de Fábrica e I+D**, **Clasificación Express Q3**, **Consejo Mundial FIA**, **Creador My Team** y **Sala Multijugador Online 2J**). |
 | `style.css` | Paleta carbono/grafito Broadcast F1, `--team-accent` dinámico, estilos de Modo Mattia Binotto, My Team bicolor, Lobby 2J P2P y responsive 13–14". |
 | `data.js` | **24 Circuitos F1 2026** (25%), **11 Escuderías oficiales / 22 Pilotos**, `DRIVER_TRAITS` (`rainMaster`, `tireWhisperer`, `aggressive`, `jealous`), catálogos del **Modo Mattia Binotto** (`BINOTTO_CALENDARS`, `SPONSOR_POOL`, `GREY_PARTS_CATALOG`, `FIA_RULE_PROPOSALS`) y de **My Team** (`MYTEAM_ENGINES`, `MYTEAM_FREE_AGENTS`). |
-| `audio.js` | `FMAudio`: Sintetizador **WebAudio API** cero-MP3 general en todos los modos (`🔊/🔇`). |
+| `audio.js` | `FMAudio`: Sonido sintetizado con **WebAudio API**, sin archivos: motor por pulsos de combustión (`audio-worklet.js`, con bucle de respaldo), viento, público, lluvia y efectos de ruido filtrado. Volumen general y de motor en Ajustes. |
 | `planner.js` | `FMPlanner`: curva real de lluvia vs. pronóstico imperfecto por `strategyIQ`, Radar Meteorológico y Gráfica de Posiciones dinámica (22 / 24 / 26 autos). |
 | `view3d.js` | `FMView3D`: Vista 3D WebGL principal (Three.js r160 local), 24 circuitos extruidos, monoplazas con geometrías fusionadas (`mergeBufferGeos`), **librea bicolor 3D para My Team (`secondaryColor`)**, 26 cajones de salida, explosiones/humo 3D (`triggerExplosion`) y cámaras `orbit`, `p1`, `p2`, `leader`, `focusDriver`. |
 | `net2p.js` | `FMNet2P`: Red **WebRTC P2P** navegador a navegador (Mac ↔ Windows vía `vendor/peerjs.min.js` + STUN Google) con códigos `FM-XXXXX-XXXXX`, modos **Escuderías Rivales** y **Muro Cooperativo**. Los mensajes van cifrados con AES-GCM, con claves derivadas del código de sala; máximo dos jugadores. |
@@ -25,7 +25,7 @@ Formas de abrir / compartir:
 | `race.js` | `FMRace`: constantes y reglas puras de la carrera (decisiones de radio, planes de un clic, goma recomendada, saneado y atajos). |
 | `race.css` | Aspecto del muro en carrera: barra, torre, tarjetas, decisión de radio y pausa. |
 | `menus.js`, `menus.css` | `FMMenus`: vistas de inicio, carrera rápida, nueva carrera, gestión, informe y consejo. Solo dibuja; los clics salen por `data-m`. |
-| `lobby-core.js`, `lobby-ui.js` | Estado y pantallas de la sala 2J (protocolo PV=3). El anfitrión valida cada acción del invitado. |
+| `lobby-core.js`, `lobby-ui.js` | Estado y pantallas de la sala 2J (protocolo PV=4). El anfitrión valida cada acción del invitado. |
 | `engine.js` | Motor principal a 60 FPS: Carrera rápida y Modo Carrera, **Modo My Team** (Escudería #12 local + Escudería #13 invitada = hasta 26 monoplazas), sincronización P2P a 15 Hz con extrapolación suave a 60 FPS en el invitado, instalación PWA (`beforeinstallprompt`) y exportador de logs JSON. |
 | `manifest.json`, `sw.js`, `icon.svg` | Instalación como **Desktop PWA** standalone en Windows y Mac con caché offline (excluyendo tráfico WebRTC/PeerJS). |
 | `Jugar_FM26_Windows.bat`, `Jugar_FM26_Mac.command` | Lanzadores nativos en 1 clic para Windows (Python o servidor HTTP PowerShell integrado + Edge/Chrome `--app`) y macOS. |
@@ -44,6 +44,10 @@ Formas de abrir / compartir:
 - **Defender:** una vuelta de bloqueo y dos de espera; cuesta ritmo y goma. **Aceite** (extra): uno por equipo y carrera.
 - **Final:** tras el podio la carrera sigue hasta que crucen los autos humanos.
 - **Distancias:** la física usa las posiciones del inicio del paso (`_p0`), para que correr a 1x y a 8x dé lo mismo.
+- **Piezas del motor** (solo con Gestión): 6 por piloto (combustión, turbo, híbrido, batería, electrónica, caja) en `teamsDev[id].pu`. Se gastan según circuito, ritmo y modo de motor (Cuidar/Normal/Máximo); bajan rendimiento y suben el riesgo de avería. Cupo por temporada (2/3/5 unidades en 5/12/24 GP); pasarse cuesta 5 puestos por pieza, y desde 4 se sale último. Se pueden comprar, reparar o cambiar por el repuesto guardado. La IA usa las mismas reglas (`maintainAI`).
+- **Retirar:** botón de dos pasos en el muro; el auto entra a boxes y se guarda. Antes de media carrera se pierde el bono de distancia.
+- **Clasificación:** 12 s para elegir Segura/Normal/Al límite por auto (`QRISK`, `state.qPick`). La suerte (`_qU1`, `_qU2`) se tira al crear la carrera, así que recargar no la cambia.
+- **ERS Auto:** `FMRace.ersAuto` gasta en rectas y recarga en curvas según la habilidad del piloto. Cargar y Atacar son manuales.
 - **Despido:** solo en 1 jugador, tras 2 objetivos fallidos.
 
 ## Comandos de Verificación y QA

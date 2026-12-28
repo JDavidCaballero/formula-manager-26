@@ -3,6 +3,7 @@
   "use strict";
 
   let onAct = null;
+  let onInput = null;
   let installed = false;
   const cache = new WeakMap();
 
@@ -69,8 +70,16 @@
 
   function init(opts) {
     onAct = opts && typeof opts.on === "function" ? opts.on : null;
+    onInput = opts && typeof opts.onInput === "function" ? opts.onInput : null;
     if (installed) return;
     installed = true;
+    document.addEventListener("input", (ev) => {
+      const el = ev.target && ev.target.closest ? ev.target.closest("[data-vol]") : null;
+      if (!el) return;
+      const out = el.parentElement ? el.parentElement.querySelector("output") : null;
+      if (out) out.textContent = `${el.value}%`;
+      if (onInput) onInput(el.dataset.vol, Number(el.value), el);
+    });
     document.addEventListener("click", (ev) => {
       const el = ev.target && ev.target.closest ? ev.target.closest("[data-m]") : null;
       if (!el || !onAct || el.disabled || el.getAttribute("aria-disabled") === "true") return;
@@ -356,8 +365,15 @@
     const oth = career.accounts ? career.accounts[other] : null;
     const tile = (tab, label, title, sub) =>
       `<button type="button" class="mx-tile" data-m="manage" data-tab="${tab}" data-fk="tile-${tab}"><small>${esc(label)}</small><b>${esc(title)}</b><span>${esc(sub)}</span></button>`;
+    const pu = partWorst(career, acc);
+    const puTitle = !pu.worst
+      ? "Sin piezas"
+      : pu.worst.h >= 60
+        ? "Todo en orden"
+        : driverOf(acc.teamId, pu.worst.idx).code + " " + FMRules.PART_INFO[pu.worst.w].name + " " + Math.round(pu.worst.h) + "%";
     const tiles = [
       tile("factory", "Fábrica", factoryState, `${money(acc.budgetM)} disponibles`),
+      tile("parts", "Piezas", puTitle, pu.pen > 0 ? "Sanción en parrilla pendiente" : "Motor, caja y batería"),
       tile("team", "Equipo", lowest ? driverOf(acc.teamId, lowest.idx).code + " " + Math.round(lowest.mo) + " de moral" : "Sin pilotos", staffCount + " de 3 contratados"),
       career.shady ? tile("shady", "Bajo la mesa", plural(list(acc.offers).length, "oferta", "ofertas"), plural(list(acc.greyParts).length, "pieza gris", "piezas grises")) : "",
       m.twoP && oth ? tile("rival", career.mp === "coop" ? "Compañero" : "Rival", teamName(oth.teamId), money(oth.budgetM) + " · " + Math.round(nz(oth.suspicion, 0)) + "% sospecha") : "",
@@ -382,6 +398,12 @@
         return "Ya usado este GP";
       case "full":
         return "Sin espacio";
+      case "already_fixed":
+        return "Ya se reparó una vez";
+      case "no_spare":
+        return "Sin repuesto";
+      case "nothing":
+        return "Nada que cambiar";
       case "not_allowed":
       case "unknown":
         return "No disponible";
@@ -416,6 +438,13 @@
     if ((m = a.match(/^bribe-(yes|no)-(\d)$/))) return "Voto comprado " + (m[1] === "yes" ? "a favor" : "en contra");
     if (a.startsWith("market-")) return "Compra en el mercado negro";
     if ((m = a.match(/^vote-(\d)-(yes|no)$/))) return "Voto " + (m[2] === "yes" ? "a favor" : "en contra") + " (propuesta " + (Number(m[1]) + 1) + ")";
+    if ((m = a.match(/^pu-(new|fix|swap)-([01])-(ice|tc|mgu|bat|ecu|gbx)$/))) {
+      const pn = FMRules.PART_INFO[FMRules.PARTS.indexOf(m[3])].name;
+      if (m[1] === "new") return pn + " nueva unidad: " + drv(Number(m[2]));
+      if (m[1] === "fix") return "Reacondiciona " + pn + ": " + drv(Number(m[2]));
+      return "Monta repuesto de " + pn + ": " + drv(Number(m[2]));
+    }
+    if ((m = a.match(/^pu-auto-([01])$/))) return "Puesta a punto: " + drv(Number(m[1]));
     return a;
   }
 
@@ -435,9 +464,14 @@
       disabled: dis,
       pressed: o.pressed,
     });
-    const reason = !q.ok && !busy && ctx.canBuy ? `<small class="mx-reason">${esc(reasonText(q.reason, q.costM, ctx.acc))}</small>` : "";
+    // quiet: keep rows short. Only "no_money" prints a tag; other reasons go to the title.
+    const why = reasonText(q.reason, q.costM, ctx.acc);
+    const quietTitle = o.quiet && !q.ok && !busy && why ? why : "";
+    const tagged = !o.quiet || q.reason === "no_money";
+    const reason = !q.ok && !busy && ctx.canBuy && tagged ? `<small class="mx-reason">${esc(why)}</small>` : "";
     const warn = o.warn ? `<small class="mx-warn">${esc(o.warn)}</small>` : "";
-    return `<div class="mx-buy">${b}${reason}${warn}</div>`;
+    const titled = quietTitle ? b.replace("<button ", `<button title="${esc(quietTitle)}" `) : b;
+    return `<div class="mx-buy">${titled}${reason}${warn}</div>`;
   }
 
   function factoryTab(ctx) {
@@ -481,6 +515,84 @@
       cards.push(`<section class="mx-card"><header class="mx-card-h"><span class="mx-ico" aria-hidden="true">🪖</span><div><h3 class="mx-h3">Obuses 85 mm</h3><small>Munición ${ammo}/2</small></div></header><div class="mx-acts">${buy(ctx, "t34-buy", "Cargar obús", { primary: true })}</div></section>`);
     }
     return `<div class="mx-cards mx-scroll">${cards.join("")}</div>`;
+  }
+
+  /* ---------- power unit parts ---------- */
+  // Lowest part of the own cars. pen = penalty places waiting for the next grid.
+  function partWorst(career, acc) {
+    let worst = null;
+    let pen = 0;
+    list(acc.cars).forEach((idx) => {
+      const set = FMRules.puOf(career, acc.teamId, idx);
+      if (!set) return;
+      pen += nz(set.pen, 0);
+      const w = FMRules.puWorst(set.h);
+      if (!worst || set.h[w] < worst.h) worst = { idx, w, h: set.h[w] };
+    });
+    return { worst, pen };
+  }
+
+  function partBar(v) {
+    const n = clamp(Math.round(nz(v, 0)), 0, 100);
+    const tone = n >= 60 ? "ok" : n >= 35 ? "warn" : "bad";
+    return `<span class="mx-hbar is-${tone}"><i style="width:${n}%"></i></span><b class="mx-hnum">${n}%</b>`;
+  }
+
+  function partRow(ctx, idx, set, i, quota) {
+    const P = FMRules.PART_INFO[i];
+    const name = FMRules.PARTS[i];
+    const labels = { new: "Nueva", fix: "Reparar", swap: "Repuesto" };
+    const b = (op) => {
+      const act = "pu-" + op + "-" + idx + "-" + name;
+      const q = FMRules.quote(ctx.career, ctx.who, act);
+      return buy(ctx, act, labels[op], {
+        quiet: true,
+        warn: op === "new" && q.pen ? penText(set) : undefined,
+      });
+    };
+    const spare = set.s[i] === null ? "Sin repuesto" : "Repuesto " + Math.round(set.s[i]) + "%";
+    return `<div class="mx-part"><span class="mx-part-name" title="${esc(P.desc)}"><span class="mx-ico" aria-hidden="true">${esc(P.icon)}</span>${esc(P.name)}</span><span class="mx-hbar-box">${partBar(set.h[i])}</span><small class="mx-part-used">Usadas ${nz(set.u[i], 1)}/${quota}</small><small class="mx-part-spare">${esc(spare)}</small><span class="mx-part-acts">${b("new")}${b("fix")}${b("swap")}</span></div>`;
+  }
+
+  // Grid penalty if one more part goes over the quota
+  function penText(set) {
+    const places = FMRules.puPlaces(nz(set.pen, 0) + 1);
+    return places >= FMRules.PU.back ? "sales último" : "+" + places + " puestos";
+  }
+
+  function planText(acts, set, quota) {
+    return acts
+      .map((a) => {
+        const pn = FMRules.PART_INFO[a.part].name;
+        if (a.op === "new") return "Cambiar " + pn + (set.u[a.part] >= quota ? " (" + penText(set) + ")" : "");
+        if (a.op === "fix") return "Reacondicionar " + pn;
+        return "Montar repuesto de " + pn;
+      })
+      .join(", ");
+  }
+
+  function partsTab(ctx) {
+    const { career, acc } = ctx;
+    const quota = FMRules.puQuota(career.seasonLen);
+    const cal = list(career.calendarIds);
+    const gp = Math.min(career.gpDone ? nz(career.roundIdx, 0) + 1 : nz(career.roundIdx, 0), Math.max(0, cal.length - 1));
+    const nextCircuit = cal[gp];
+    const cars = list(acc.cars)
+      .map((idx) => {
+        const d = driverOf(acc.teamId, idx);
+        const set = FMRules.puOf(career, acc.teamId, idx);
+        if (!set) return `<section class="mx-card"><p class="mx-muted">${esc(d.code)}: sin piezas.</p></section>`;
+        const pen = nz(set.pen, 0);
+        const places = FMRules.puPlaces(pen);
+        const chip = pen > 0 ? `<span class="mx-chip is-warn">Sanción: ${places >= FMRules.PU.back ? "desde el fondo" : "+" + places + " puestos"}</span>` : "";
+        const plan = FMRules.puAdvice(career, acc.teamId, idx, acc.budgetM).acts;
+        const planTxt = plan.length ? planText(plan, set, quota) : "Todo en orden: no hace falta tocar nada.";
+        const rows = FMRules.PARTS.map((_, i) => partRow(ctx, idx, set, i, quota)).join("");
+        const rate = FMRules.puWearRate(0, nextCircuit, career.seasonLen);
+        return `<section class="mx-card"><header class="mx-card-h"><div><h3 class="mx-h3">${esc(d.code)}</h3><small>${esc(d.name)}</small></div>${chip}</header><div class="mx-parts-head">${buy(ctx, "pu-auto-" + idx, "Lo que haría tu ingeniero", { primary: true })}<small class="mx-muted">${esc(planTxt)}</small></div><div class="mx-parts">${rows}</div><p class="mx-muted">Próximo GP: gasta cerca de ${Math.round(rate)}% del motor</p></section>`;
+      })
+      .join("");
+    return `<div class="mx-scroll mx-parts-tab"><p class="mx-muted">Cada piloto tiene ${quota} unidades de cada pieza por temporada. Pasarse cuesta ${FMRules.PU.penStep} puestos por pieza en la siguiente parrilla; con ${FMRules.PU.penMax} o más sales último.</p><div class="mx-cards">${cars}</div></div>`;
   }
 
   function teamTab(ctx) {
@@ -545,8 +657,10 @@
       .slice(0, 6)
       .map((f) => `<li>${esc(actText(career, f.act, other))} <b>${f.costM ? money(f.costM) : ""}</b> <small>${nz(f.round, 0) > 0 ? "GP " + esc(f.round) : "Pretemporada"}</small></li>`)
       .join("");
+    const rw = partWorst(career, oth).worst;
+    const rivalPart = rw ? FMRules.PART_INFO[rw.w].name + " " + Math.round(rw.h) + "%" : "—";
     const row = (k, v) => `<div class="mx-kv"><small>${esc(k)}</small><b>${esc(v)}</b></div>`;
-    return `<div class="mx-scroll mx-rival"><section class="mx-card"><header class="mx-card-h"><div><h3 class="mx-h3">${esc(teamName(oth.teamId))}</h3><small>Solo lectura</small></div></header><div class="mx-kvs">${row("Presupuesto", money(oth.budgetM))}${row("Mejora de chasis", "+" + avgBonus.toFixed(1))}${row("Fiabilidad", Math.round(nz(dev.reliability, 0)))}${row("Boxes", Math.round(nz(dev.pitSkill, 0)))}${row("Radar", Math.round(nz(dev.strategyIQ, 0)))}${row("Personal", Object.values(oth.staff || {}).filter((v) => nz(v, 0) > 0).length + " de 3")}${row("Piezas grises", String(list(oth.greyParts).length))}${row("Obuses", String(nz(oth.t34Ammo, 0)))}${row("Patrocinador", sponsor ? sponsor.name : "—")}</div>${meter("Sospecha FIA", oth.suspicion)}</section><section class="mx-card"><h3 class="mx-h3">Últimas acciones del rival</h3><ul class="mx-feed">${feed || "<li class=\"mx-muted\">Sin acciones todavía.</li>"}</ul></section></div>`;
+    return `<div class="mx-scroll mx-rival"><section class="mx-card"><header class="mx-card-h"><div><h3 class="mx-h3">${esc(teamName(oth.teamId))}</h3><small>Solo lectura</small></div></header><div class="mx-kvs">${row("Presupuesto", money(oth.budgetM))}${row("Mejora de chasis", "+" + avgBonus.toFixed(1))}${row("Fiabilidad", Math.round(nz(dev.reliability, 0)))}${row("Boxes", Math.round(nz(dev.pitSkill, 0)))}${row("Radar", Math.round(nz(dev.strategyIQ, 0)))}${row("Personal", Object.values(oth.staff || {}).filter((v) => nz(v, 0) > 0).length + " de 3")}${row("Piezas (peor)", rivalPart)}${row("Piezas grises", String(list(oth.greyParts).length))}${row("Obuses", String(nz(oth.t34Ammo, 0)))}${row("Patrocinador", sponsor ? sponsor.name : "—")}</div>${meter("Sospecha FIA", oth.suspicion)}</section><section class="mx-card"><h3 class="mx-h3">Últimas acciones del rival</h3><ul class="mx-feed">${feed || "<li class=\"mx-muted\">Sin acciones todavía.</li>"}</ul></section></div>`;
   }
 
   function historyTab(ctx) {
@@ -582,7 +696,7 @@
       pend,
       teams: list(m.teams).length ? m.teams : teamsAll(),
     };
-    const tabs = [["factory", "Fábrica"], ["team", "Equipo"]]
+    const tabs = [["factory", "Fábrica"], ["parts", "Piezas"], ["team", "Equipo"]]
       .concat(career.shady ? [["shady", "Bajo la mesa"]] : [])
       .concat(ctx.twoP ? [["rival", m.otherLabel || (career.mp === "coop" ? "Compañero" : "Rival")]] : [])
       .concat([["history", "Historial"]]);
@@ -594,6 +708,7 @@
     const banner = ctx.canBuy ? "" : `<p class="mx-banner">Hay un GP en curso: solo puedes comprar antes o después de la carrera.</p>`;
     const body =
       cur === "factory" ? factoryTab(ctx)
+      : cur === "parts" ? partsTab(ctx)
       : cur === "team" ? teamTab(ctx)
       : cur === "shady" ? shadyTab(ctx)
       : cur === "rival" ? rivalTab(ctx)
@@ -672,6 +787,7 @@
         card("🌧️", "Lluvia", "Cuando llueve, elige intermedios o lluvia según la pista. Revisa el pronóstico antes de la carrera."),
         card("⚡", "ERS", "Atacar gasta batería y da velocidad; Cosechar la recarga a cambio de ritmo. Guarda carga para adelantar o defender."),
         card("💰", "Dinero y fábrica", "Cada GP das premio y patrocinio. Gasta en chasis, fiabilidad, boxes, radar y personal. Solo 1 proyecto de fábrica por GP."),
+        card("🔩", "Piezas del motor", "Motor, turbo, híbrido, batería, electrónica y caja se gastan en cada GP. Gastadas quitan ritmo y se rompen más. Cámbialas o repáralas en Gestión, usa Cuidar en carrera o retira el auto si ya no hay puntos."),
         card("🕶️", "Bajo la mesa", "Piezas grises, sobornos y ofertas dan ventaja pero suben la sospecha FIA. A 100 hay investigación: $5M de multa y −15 puntos."),
         card("👥", "2 jugadores", "Cada jugador tiene su presupuesto y sus compras. En la pestaña Rival/Compañero ves lo que hace el otro."),
       ].join("")}</div><section class="mx-card"><header class="mx-card-h"><span class="mx-ico" aria-hidden="true">⌨️</span><h3 class="mx-h3">Atajos</h3></header><ul class="mx-feed">${keysHtml}</ul></section><section class="mx-card"><h3 class="mx-h3">Rasgos de piloto</h3><ul class="mx-feed">${traits}</ul></section></div>`
@@ -680,11 +796,16 @@
 
   /* ---------- 8. settings ---------- */
   function settings(el, m) {
+    // Range rows: 0-100 in steps of 5; live updates go through the input listener, no re-render
+    const volRow = (id, label, value) => {
+      const v = Math.min(100, Math.max(0, Math.round((Number(value) || 0) / 5) * 5));
+      return `<label class="mx-vol-row"><span>${label}</span><input type="range" min="0" max="100" step="5" value="${v}" data-vol="${id}" aria-label="${label}"><output>${v}%</output></label>`;
+    };
     const opt = (id, val, label, pressed) =>
       btn({ cls: "mx-seg-btn", attrs: { "data-m": "set", "data-id": id, "data-val": val }, fk: `set-${id}-${val}`, pressed: !!pressed, text: label });
     put(
       el,
-      `<div class="mx-settings"><section class="mx-card mx-set"><div><h3 class="mx-h3">Sonido</h3><small>Efectos y música</small></div><div class="mx-seg" role="group" aria-label="Sonido">${opt("sound", "on", "Encendido", !!m.sound)}${opt("sound", "off", "Apagado", !m.sound)}</div></section><section class="mx-card mx-set"><div><h3 class="mx-h3">Vista</h3><small>Cámara de la pista</small></div><div class="mx-seg" role="group" aria-label="Vista">${opt("view", "3d", "3D", m.view === "3d")}${opt("view", "2d", "2.5D", m.view !== "3d")}</div></section><section class="mx-card mx-set"><div><h3 class="mx-h3">Velocidad inicial</h3><small>Al empezar una carrera</small></div><div class="mx-seg" role="group" aria-label="Velocidad">${[1, 2, 4, 8].map((s) => opt("startSpeed", String(s), s + "x", Number(m.startSpeed) === s)).join("")}</div></section></div>`
+      `<div class="mx-settings"><section class="mx-card mx-set"><div><h3 class="mx-h3">Sonido</h3><small>Motor, ambiente y efectos</small></div><div class="mx-seg" role="group" aria-label="Sonido">${opt("sound", "on", "Encendido", !!m.sound)}${opt("sound", "off", "Apagado", !m.sound)}</div></section><section class="mx-card mx-set mx-vol-set"><div><h3 class="mx-h3">Volumen</h3><small>Mezcla de sonido</small></div><div class="mx-vol-rows">${volRow("general", "Volumen general", m.volume)}${volRow("engine", "Motor y ambiente", m.engineVolume)}</div></section><section class="mx-card mx-set"><div><h3 class="mx-h3">Vista</h3><small>Cámara de la pista</small></div><div class="mx-seg" role="group" aria-label="Vista">${opt("view", "3d", "3D", m.view === "3d")}${opt("view", "2d", "2.5D", m.view !== "3d")}</div></section><section class="mx-card mx-set"><div><h3 class="mx-h3">Velocidad inicial</h3><small>Al empezar una carrera</small></div><div class="mx-seg" role="group" aria-label="Velocidad">${[1, 2, 4, 8].map((s) => opt("startSpeed", String(s), s + "x", Number(m.startSpeed) === s)).join("")}</div></section></div>`
     );
   }
 
@@ -718,20 +839,28 @@
     const res = list(m.entries)
       .map((e) => {
         const d = driverOf(acc ? acc.teamId : "", e.driverIdx);
-        if (e.dnf) return `<span class="mx-res is-bad">DNF ${esc(d.code)}</span>`;
+        if (e.dnf) return `<span class="mx-res is-bad">${e.retired ? "Retirado" : "DNF"} ${esc(d.code)}</span>`;
         const gained = nz(e.gridPos, e.pos) - nz(e.pos, 0);
         const delta = gained === 0 ? "igual que en parrilla" : (gained > 0 ? "ganó " : "perdió ") + Math.abs(gained);
         return `<span class="mx-res">P${esc(e.pos)} ${esc(d.code)} <small>${delta}${e.points ? " · " + esc(e.points) + " pts" : ""}</small></span>`;
       })
       .join(" · ");
     const sp = sponsorOf(r.sponsorId);
-    const probe = r.probe ? `<p class="mx-banner is-bad">La FIA abrió una investigación: multa de $5M y −15 puntos.</p>` : "";
+    const puLines = list(r.pu)
+      .map((p) => {
+        const d = driverOf(acc ? acc.teamId : "", p.i);
+        const part = FMRules.PART_INFO[clamp(Math.round(nz(p.part, 0)), 0, FMRules.PARTS.length - 1)];
+        return `<p class="mx-muted">${esc(d.code)}: gastó ${Math.round(nz(p.loss, 0))}% de las piezas. Peor: ${esc(part.name)} ${Math.round(nz(p.h, 0))}%.${p.retired ? " Lo retiraste para guardar piezas." : ""}</p>`;
+      })
+      .join("");
+    const retireLine = nz(r.retireM, 0) > 0 ? `<p class="mx-muted">Bono de distancia perdido: -${money(r.retireM)}</p>` : "";
+    const probe = r.probe ?`<p class="mx-banner is-bad">La FIA abrió una investigación: multa de $5M y −15 puntos.</p>` : "";
     const delivered = nz(r.delivered, 0) > 0 ? `<span class="mx-chip is-ok">Mejora entregada +${nz(r.delivered, 0).toFixed(1)}</span>` : "";
     const rivalO = m.twoP && career.lastGp ? career.lastGp[other] : null;
     const rival = rivalO ? `<div class="mx-rival-line">${career.mp === "coop" ? "Compañero" : "Rival"}: ${esc(rivalO.points)} pts · premio ${money(rivalO.prizeM)}</div>` : "";
     put(
       el,
-      `<div class="mx-report"><div class="mx-report-main"><div class="mx-results">${res}</div><div class="mx-kvs"><div class="mx-kv"><small>Puntos</small><b>${esc(r.points)}</b></div><div class="mx-kv"><small>Premio</small><b>${money(r.prizeM)}</b></div><div class="mx-kv"><small>Patrocinio ${r.sponsorMet ? "✔" : "✘"}</small><b>${money(r.sponsorM)}</b><span>${esc(sp ? sp.name : "")}</span></div><div class="mx-kv"><small>Gastos</small><b>-${money(r.costsM)}</b></div></div><p class="mx-muted">${esc(inspText(r))}</p>${probe}<div>${delivered}</div></div>${rival}</div>`
+      `<div class="mx-report"><div class="mx-report-main"><div class="mx-results">${res}</div><div class="mx-kvs"><div class="mx-kv"><small>Puntos</small><b>${esc(r.points)}</b></div><div class="mx-kv"><small>Premio</small><b>${money(r.prizeM)}</b></div><div class="mx-kv"><small>Patrocinio ${r.sponsorMet ? "✔" : "✘"}</small><b>${money(r.sponsorM)}</b><span>${esc(sp ? sp.name : "")}</span></div><div class="mx-kv"><small>Gastos</small><b>-${money(r.costsM)}</b></div></div><p class="mx-muted">${esc(inspText(r))}</p>${puLines}${retireLine}${probe}<div>${delivered}</div></div>${rival}</div>`
     );
   }
 

@@ -269,6 +269,7 @@
   position: sticky; top: 0; z-index: 2;
   display: flex; align-items: center; gap: 18px; flex-wrap: wrap;
   padding: 10px 14px; border-radius: 10px; background: var(--panel-2); border: 1px solid var(--border);
+  box-shadow: 0 -20px 0 6px var(--panel); /* hides rows scrolling behind the bar */
 }
 .mx-manage-head > div:first-child b { font-family: var(--font-display); font-size: 22px; font-weight: 800; }
 .mx-manage-head .mx-money b { font-size: 24px; }
@@ -388,3 +389,42 @@
   .lb-stepper { gap: 4px; }
   .lb-header { column-gap: 12px; }
 }
+
+/* ---------- power unit parts (Piezas tab) ---------- */
+.mx-parts-tab .mx-cards { grid-template-columns: minmax(0, 1fr); }
+.mx-parts { display: flex; flex-direction: column; border-top: 1px solid var(--border); }
+.mx-part {
+  display: grid;
+  grid-template-columns: 170px minmax(90px, 1fr) 84px 108px 352px;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 0;
+  border-bottom: 1px solid var(--border);
+  font-size: 13px;
+}
+.mx-part-name { display: flex; align-items: center; gap: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mx-part-name .mx-ico { font-size: 15px; margin: 0; }
+.mx-parts-head { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.mx-parts-head .mx-muted { flex: 1 1 220px; }
+.mx-part-used, .mx-part-spare { color: var(--muted); font-size: 12px; white-space: nowrap; }
+.mx-part-acts { display: flex; gap: 4px; justify-content: flex-end; flex-wrap: nowrap; }
+.mx-part-acts .mx-buy { flex: none; align-items: flex-end; }
+.mx-part .mx-btn { padding: 4px 8px; font-size: 12px; white-space: nowrap; }
+.mx-part .mx-price { font-size: 11px; }
+.mx-hbar-box { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.mx-hbar { flex: 1; height: 8px; min-width: 40px; background: var(--panel-2); border-radius: 4px; overflow: hidden; }
+.mx-hbar i { display: block; height: 100%; border-radius: 4px; background: var(--green); }
+.mx-hbar.is-warn i { background: var(--yellow); }
+.mx-hbar.is-bad i { background: #ff3b30; }
+.mx-hnum { font-family: var(--font-mono); font-size: 12px; min-width: 36px; text-align: right; }
+@media (max-width: 760px) {
+  .mx-part { grid-template-columns: 1fr 1fr; }
+  .mx-part-acts { grid-column: 1 / -1; justify-content: flex-start; }
+}
+
+/* Volume range rows in the settings screen */
+.mx-vol-rows { display: flex; flex-direction: column; gap: 8px; min-width: min(260px, 100%); }
+.mx-vol-row { display: grid; grid-template-columns: minmax(0, 1fr) 150px 44px; align-items: center; gap: 10px; font-size: 13px; }
+.mx-vol-row input[type="range"] { width: 100%; min-height: 32px; accent-color: var(--green, #00e5a0); }
+.mx-vol-row output { text-align: right; font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+.mx-vol-row input[type="range"]:focus-visible { outline: 2px solid #ffffff; outline-offset: 2px; }

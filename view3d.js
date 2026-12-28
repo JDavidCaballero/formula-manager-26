@@ -268,6 +268,19 @@ window.FMView3D = (() => {
   let sharedTextures = {};
   const tagProjList = [];
 
+  // Oil slicks, spark and brake-glow shared assets, driver cam FOV
+  const OIL_POOL_MAX = 14;
+  const CAM_BASE_FOV = 45;
+  const oilSlicks = [];
+  let oilGroup = null;
+  let oilGeo = null;
+  let oilMat = null;
+  let oilKey = "";
+  let sharedSparkGeo = null;
+  let sharedBrakeGeo = null;
+  let camFov = CAM_BASE_FOV;
+  const _vSmk = new THREE.Vector3();
+
   // Camera state (smooth exponential damping)
   let camMode = "orbit"; // orbit | p1 | p2 | leader | driver
   let focusedCarId = null;
@@ -3078,13 +3091,18 @@ window.FMView3D = (() => {
     }
   }
 
-  function spawnSmokePuff(pos) {
+  // kind: "wreck" (default, dark wreck smoke), "tyre" (light grey slip smoke), "limp" (small dark puff)
+  function spawnSmokePuff(pos, kind = "wreck") {
     if (!explosionsGroup) return;
     ensureExplosionResources();
+    const isWreck = kind === "wreck";
+    const color = kind === "tyre" ? 0xbfc5cf : kind === "limp" ? 0x1a1d24 : 0x262b34;
+    const op = isWreck ? 0.68 : 0.35;
+    const life = isWreck ? 1.4 : 0.8;
     const mat = new THREE.MeshBasicMaterial({
-      color: 0x262b34,
+      color,
       transparent: true,
-      opacity: 0.68,
+      opacity: op,
       depthWrite: false,
     });
     const mesh = new THREE.Mesh(sharedExpSphereGeo, mat);
@@ -3094,7 +3112,7 @@ window.FMView3D = (() => {
       pos.y + 0.35 + Math.random() * 0.25,
       pos.z + (Math.random() - 0.5) * 0.6
     );
-    const s0 = 0.28 + Math.random() * 0.22;
+    const s0 = (isWreck ? 0.28 : kind === "tyre" ? 0.22 : 0.14) + Math.random() * (isWreck ? 0.22 : 0.12);
     mesh.scale.setScalar(s0);
     explosionsGroup.add(mesh);
     activeExplosions.push({
@@ -3102,13 +3120,13 @@ window.FMView3D = (() => {
       mesh,
       mat,
       age: 0,
-      life: 1.4,
+      life,
       vx: (Math.random() - 0.5) * 1.1,
       vy: 2.2 + Math.random() * 0.9,
       vz: (Math.random() - 0.5) * 1.1,
       startScale: s0,
-      endScale: s0 * 3.8,
-      startOpacity: 0.68,
+      endScale: s0 * (isWreck ? 3.8 : 2.2),
+      startOpacity: op,
     });
   }
 
@@ -3272,6 +3290,238 @@ window.FMView3D = (() => {
     if (explosionsGroup) clearGroup(explosionsGroup);
   }
 
+  // Car fx: host computes it from slipLeft/limpLeft (c.fx is only set on the guest from the network)
+  function carFxCode(c) {
+    if (typeof c.fx === "number") return c.fx | 0;
+    return c.slipLeft > 0 ? 3 : c.limpLeft > 0 ? 2 : 0;
+  }
+
+  function emitRearPuff(kind, grp) {
+    _vSmk.set(-1.2 * CAR_VISUAL_SCALE, 0.3 * CAR_VISUAL_SCALE, 0).applyQuaternion(grp.quaternion).add(grp.position);
+    spawnSmokePuff(_vSmk, kind);
+  }
+
+  // Short orange sparks from the rear of a DRS car (uses the debris physics)
+  function emitSparks(origin, fwd) {
+    ensureExplosionResources();
+    if (!explosionsGroup) return;
+    if (!sharedSparkGeo) sharedSparkGeo = new THREE.BoxGeometry(1, 1, 1);
+    for (let i = 0; i < 4; i++) {
+      const mat = new THREE.MeshBasicMaterial({ color: 0xff8a1a, transparent: true, opacity: 0.95, depthWrite: false });
+      const mesh = new THREE.Mesh(sharedSparkGeo, mat);
+      mesh.userData.sharedGeo = true;
+      mesh.position.set(origin.x - fwd.x * 0.72, origin.y + 0.2 + Math.random() * 0.1, origin.z - fwd.z * 0.72);
+      const s0 = 0.05 + Math.random() * 0.03;
+      mesh.scale.setScalar(s0);
+      explosionsGroup.add(mesh);
+      const spd = 2.5 + Math.random() * 2;
+      activeExplosions.push({
+        kind: "debris",
+        mesh,
+        mat,
+        age: 0,
+        life: 0.35,
+        vx: -fwd.x * spd + (Math.random() - 0.5),
+        vy: 2.5 + Math.random() * 2,
+        vz: -fwd.z * spd + (Math.random() - 0.5),
+        startScale: s0,
+        endScale: s0 * 0.4,
+        startOpacity: 0.95,
+      });
+    }
+  }
+
+  // One merged geometry of 4 thin discs on the outboard wheel faces (shared by all cars)
+  function ensureBrakeGeo() {
+    if (!sharedBrakeGeo) {
+      const d = new THREE.CylinderGeometry(0.24, 0.24, 0.025, 12);
+      d.rotateX(Math.PI / 2);
+      sharedBrakeGeo = mergeBufferGeos([
+        { geo: d, x: 1.24, y: 0.33, z: 1.02 },
+        { geo: d, x: 1.24, y: 0.33, z: -1.02 },
+        { geo: d, x: -1.16, y: 0.36, z: 1.12 },
+        { geo: d, x: -1.16, y: 0.36, z: -1.12 },
+      ]);
+      d.dispose();
+    }
+    return sharedBrakeGeo;
+  }
+
+  // Per-car visual FX after placement: slip/limp smoke, slip yaw wobble, DRS sparks, brake glow
+  function updateCarEffects(entry, c, fwd, dt, nowSec, isWet) {
+    const grp = entry.group;
+    const onTrack = c.pitState === "TRACK" && !c.dnf;
+    const fx = carFxCode(c);
+    const capOk = activeExplosions.length <= 60;
+
+    // Speed proxy: smoothed progress rate in laps per second (progress is cumulative)
+    const prevP = entry.prevProg === undefined ? c.progress : entry.prevProg;
+    const vRaw = dt > 0 ? (c.progress - prevP) / dt : 0;
+    entry.prevProg = c.progress;
+    const prevS = entry.speedS || 0;
+    entry.speedS = damp(prevS, vRaw, 6, dt);
+
+    // Brake glow: rises while the car is slowing on track
+    if (!entry.brakeMesh) {
+      const bm = new THREE.MeshBasicMaterial({
+        color: 0xff5a1a,
+        transparent: true,
+        opacity: 0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      entry.brakeMesh = new THREE.Mesh(ensureBrakeGeo(), bm);
+      entry.brakeMesh.userData.sharedGeo = true;
+      entry.brakeMesh.visible = false;
+      grp.add(entry.brakeMesh);
+      entry.brakeOp = 0;
+    }
+    const braking = onTrack && vRaw > 0 && vRaw < 0.985 * prevS;
+    entry.brakeOp = damp(entry.brakeOp, braking ? 0.85 : 0, 10, dt);
+    entry.brakeMesh.material.opacity = entry.brakeOp;
+    entry.brakeMesh.visible = entry.brakeOp >= 0.03;
+
+    // Slipping on oil: grey tyre smoke every .09 s and a visual yaw wobble
+    const slipping = onTrack && fx === 3;
+    if (slipping) grp.rotateY(Math.sin(nowSec * 9) * 0.22);
+    if (slipping && capOk) {
+      entry.slipT = (entry.slipT || 0) - dt;
+      if (entry.slipT <= 0) {
+        entry.slipT = 0.09;
+        emitRearPuff("tyre", grp);
+      }
+    } else entry.slipT = 0;
+
+    // Limping: small dark puff every .35 s
+    if (onTrack && fx === 2 && capOk) {
+      entry.limpT = (entry.limpT || 0) - dt;
+      if (entry.limpT <= 0) {
+        entry.limpT = 0.35;
+        emitRearPuff("limp", grp);
+      }
+    } else entry.limpT = 0;
+
+    // DRS sparks: rare, dry only, near the camera only
+    if (onTrack && c.drsActive && !isWet && capOk && Math.random() < dt * 0.7 && camera.position.distanceTo(grp.position) < 90) {
+      emitSparks(grp.position, fwd);
+    }
+  }
+
+  function makeOilTexture() {
+    const c = document.createElement("canvas");
+    c.width = 256;
+    c.height = 256;
+    const g = c.getContext("2d");
+    g.clearRect(0, 0, 256, 256);
+
+    // Overlapping soft dark blobs, same layout every time (seeded)
+    const rnd = mulberry32(77);
+    const blobs = [[128, 128, 58]];
+    for (let i = 0; i < 6; i++) {
+      const a = rnd() * Math.PI * 2;
+      const r = 22 + rnd() * 40;
+      blobs.push([128 + Math.cos(a) * r * 1.2, 128 + Math.sin(a) * r * 0.8, 24 + rnd() * 22]);
+    }
+    for (let i = 0; i < blobs.length; i++) {
+      const [x, y, r] = blobs[i];
+      const grd = g.createRadialGradient(x, y, 0, x, y, r);
+      grd.addColorStop(0.0, "rgba(6,8,12,0.95)");
+      grd.addColorStop(0.6, "rgba(6,8,12,0.85)");
+      grd.addColorStop(1.0, "rgba(6,8,12,0)");
+      g.fillStyle = grd;
+      g.fillRect(0, 0, 256, 256);
+    }
+
+    // Iridescent film, clipped to the puddle with source-atop
+    g.globalCompositeOperation = "source-atop";
+    const film = g.createRadialGradient(112, 116, 6, 128, 128, 92);
+    film.addColorStop(0.0, "rgba(70,80,110,0.25)");
+    film.addColorStop(0.35, "rgba(165,95,255,0.42)");
+    film.addColorStop(0.55, "rgba(40,205,200,0.42)");
+    film.addColorStop(0.75, "rgba(235,185,70,0.34)");
+    film.addColorStop(1.0, "rgba(200,90,190,0.2)");
+    g.fillStyle = film;
+    g.fillRect(0, 0, 256, 256);
+    g.globalCompositeOperation = "source-over";
+
+    const tex = new THREE.CanvasTexture(c);
+    tex.anisotropy = maxAniso;
+    return tex;
+  }
+
+  // Oil pool: own group in the scene, so clearGroup on cars/track never touches it
+  function ensureOilSlicks() {
+    if (!scene) return false;
+    if (!oilGroup) {
+      oilGroup = new THREE.Group();
+      oilGeo = new THREE.PlaneGeometry(5.4, 3.4);
+      oilGeo.rotateX(-Math.PI / 2);
+      oilMat = new THREE.MeshBasicMaterial({
+        map: makeOilTexture(),
+        transparent: true,
+        opacity: 0.95,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+      });
+      oilMat.userData.sharedMat = true;
+    }
+    if (oilGroup.parent !== scene) scene.add(oilGroup);
+    return true;
+  }
+
+  function hideOilSlicks() {
+    oilKey = "";
+    for (let i = 0; i < oilSlicks.length; i++) oilSlicks[i].visible = false;
+  }
+
+  // state.oilSpots: [{u, l}], u = lap fraction, l = engine lateral
+  function updateOilSlicks(spots, circuitId) {
+    const n = Array.isArray(spots) ? Math.min(OIL_POOL_MAX, spots.length) : 0;
+    if (n === 0) {
+      if (oilKey !== "") hideOilSlicks();
+      return;
+    }
+    if (!trackFrameCache || !ensureOilSlicks()) return;
+
+    let key = `${circuitId}|${n}`;
+    for (let i = 0; i < n; i++) key += `|${spots[i].u}:${spots[i].l}`;
+    if (key === oilKey) return;
+    oilKey = key;
+
+    const halfL = ROAD_HALF_WIDTH - 1;
+    for (let i = 0; i < OIL_POOL_MAX; i++) {
+      if (i >= n) {
+        if (oilSlicks[i]) oilSlicks[i].visible = false;
+        continue;
+      }
+      let m = oilSlicks[i];
+      if (!m) {
+        m = new THREE.Mesh(oilGeo, oilMat);
+        m.userData.sharedGeo = true;
+        m.renderOrder = 1;
+        oilGroup.add(m);
+        oilSlicks[i] = m;
+      }
+      const s = spots[i];
+      const u = ((Number(s.u) || 0) % 1 + 1) % 1;
+      const lat = Math.max(-halfL, Math.min(halfL, (Number(s.l) || 0) * LATERAL_SCALE));
+      placeOnTrack3D(m, trackFrameCache, u, lat, true);
+      m.position.y += 0.03;
+      m.visible = true;
+    }
+  }
+
+  // Driver/chase cams open the FOV with speed (base to base+6); orbit restores the base
+  function updateCameraFov(targetFov, dt) {
+    camFov = damp(camFov, targetFov, 3.0, dt);
+    if (Math.abs(camFov - camera.fov) > 0.05) {
+      camera.fov = camFov;
+      camera.updateProjectionMatrix();
+    }
+  }
+
   // ===== MAIN RENDER LOOP =====
   function render(state, circuit, trackLUT, sampleTrack, samplePitLane, getSortedCars) {
     if (!renderer || !scene || !camera || webglLost) return;
@@ -3286,6 +3536,7 @@ window.FMView3D = (() => {
       clearGroup(carsGroup);
       carMeshes.clear();
       clearExplosions();
+      hideOilSlicks();
       if (scMesh) scMesh.visible = false;
       chaseInitialized = false;
     }
@@ -3354,6 +3605,7 @@ window.FMView3D = (() => {
           entry = createF1CarMesh(c, posNum);
           carMeshes.set(c.id, entry);
         }
+        entry.group.visible = !c.retired;
 
         let liveFwd;
         if (c.pitState !== "TRACK") {
@@ -3374,6 +3626,8 @@ window.FMView3D = (() => {
           entry.smoothLat = entry.smoothLat === null ? targetLatWorld : damp(entry.smoothLat, targetLatWorld, 9.0, dt);
           liveFwd = placeOnTrack3D(entry.group, trackFrameCache, c.progress, entry.smoothLat, true);
         }
+        // After placement, so the slip yaw wobble does not accumulate
+        updateCarEffects(entry, c, liveFwd, dt, nowSec, isWet);
 
         if (c === targetChaseCar && liveFwd) {
           _chaseFwd.copy(liveFwd);
@@ -3506,6 +3760,7 @@ window.FMView3D = (() => {
         camera.position.lerp(camTargetPos, dampAlpha(6.5, dt));
         camLookAt.lerp(circuitCenter, dampAlpha(7.5, dt));
         camera.lookAt(camLookAt);
+        updateCameraFov(CAM_BASE_FOV, dt);
       } else if (targetChaseCar && hasChaseFwd) {
         const entry = carMeshes.get(targetChaseCar.id);
         if (entry) {
@@ -3539,6 +3794,10 @@ window.FMView3D = (() => {
           _vB.set(p.x + chaseHeading.x * 2.8, p.y + 0.85, p.z + chaseHeading.z * 2.8);
           camLookAt.lerp(_vB, dampAlpha(7.5, dt));
           camera.lookAt(camLookAt);
+
+          // Speed proxy: laps/s, about 0.016 is a fast lap (estimate, not calibrated per circuit)
+          const spdT = Math.max(0, Math.min(1, entry.speedS / 0.016));
+          updateCameraFov(CAM_BASE_FOV + 6 * spdT, dt);
         }
       }
     } else {
@@ -3550,7 +3809,10 @@ window.FMView3D = (() => {
       const cy = Math.max(terrainFn(cx, cz) + 3.5, circuitCenter.y + Math.sin(orbitPitch) * orbitDist);
       camera.position.set(cx, cy, cz);
       camera.lookAt(circuitCenter);
+      updateCameraFov(CAM_BASE_FOV, dt);
     }
+
+    updateOilSlicks(state ? state.oilSpots : null, circuit.id);
 
     if (skyMesh) skyMesh.position.copy(camera.position);
     updateExplosions(dt);
@@ -3561,6 +3823,7 @@ window.FMView3D = (() => {
     if (carsGroup) clearGroup(carsGroup);
     carMeshes.clear();
     clearExplosions();
+    hideOilSlicks();
     if (scMesh) scMesh.visible = false;
     _visualLatOff.clear();
     _onTrackVisual.length = 0;
