@@ -9,7 +9,7 @@
   const TIRE_KEYS = ["S", "M", "H", "I", "W"];
   const DRY = ["S", "M", "H"];
   const WET = ["I", "W"];
-  const MAX_STOPS = 3;
+  const MAX_STOPS = 4;
   const MAX_TEXT = 600;
   const MAX_ARR = 400;
   const MAX_DEPTH = 8;
@@ -486,6 +486,7 @@
 
   function sanitizeStateSnap(m) {
     put(m, "ep", int(m.ep, 1, 1e15, undefined));
+    put(m, "n", int(m.n, 0, 1e15, undefined));
     put(m, "raceTime", num(m.raceTime, 0, 36000, undefined));
     put(m, "phase", oneOf(m.phase, PHASES, undefined));
     put(m, "lightsStep", int(m.lightsStep, 0, 5, undefined));
@@ -575,6 +576,7 @@
   }
 
   function sanitizeRaceStart(m) {
+    put(m, "n", int(m.n, 0, 1e15, undefined));
     put(m, "syncEpoch", int(m.syncEpoch, 1, 1e15, undefined));
     put(m, "raceTime", num(m.raceTime, 0, 36000, undefined));
     put(m, "phase", oneOf(m.phase, PHASES, undefined));
@@ -596,6 +598,7 @@
   }
 
   function sanitizeRedFlagResume(m) {
+    put(m, "n", int(m.n, 0, 1e15, undefined));
     if (!Array.isArray(m.cars)) return put(m, "cars", undefined);
     m.cars = m.cars
       .filter((c) => isObj(c) && isId(c.id))
@@ -630,6 +633,8 @@
 
   function sanitizeRaceFinish(m) {
     put(m, "ep", int(m.ep, 1, 1e15, undefined));
+    put(m, "n", int(m.n, 0, 1e15, undefined));
+    put(m, "ptsMult", int(m.ptsMult, 1, 2, undefined));
     put(m, "fastestLap", sanitizeFastestLap(m.fastestLap));
     if (Array.isArray(m.results)) m.results = m.results.map((r) => sanitizeFinishRow(r)).filter(Boolean).slice(0, MAX_CARS);
     else put(m, "results", undefined);
@@ -649,6 +654,10 @@
         return sanitizeRedFlagResume(m);
       case "RACE_FINISH_SYNC":
         return sanitizeRaceFinish(m);
+      case "PLAN_SYNC":
+        return isId(m.carId) && isObj(m.plan)
+          ? { type: "PLAN_SYNC", carId: m.carId, plan: sanitizeOnePlan(m.plan, MAX_LAP_LOOSE, null) }
+          : null;
       case "RADIO_SYNC":
         return {
           type: "RADIO_SYNC",
@@ -1541,6 +1550,7 @@
     cleanColor,
     sanitizeMyTeam,
     sanitizePlans,
+    sanitizeWeatherPlan,
     defaultPlans,
     publicForecast,
     sanitizeMessage,

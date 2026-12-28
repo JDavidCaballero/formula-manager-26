@@ -134,6 +134,8 @@
       savedAt: typeof parsed.savedAt === "number" ? parsed.savedAt : 0,
     };
     out[kind === "binotto" ? "binotto" : "champ"] = core ? core.sanitizeCareer(raw, kind) : raw;
+    // Race checkpoint: validated again by validSavedRace before it is used
+    out.race = parsed.race && typeof parsed.race === "object" && core ? core.cleanSaved(parsed.race) : null;
     return out;
   }
 
@@ -168,6 +170,7 @@
   let guestPlansNet = [null, null]; // guest's pre-race plans (host side), by driverIdx
   let editingGuestMyTeam = false;
 
+  let snapSeq = 0; // host snapshot counter, lets the guest drop out-of-order snaps
   const mpSession = {
     role: "none", // "none" | "host" | "guest"
     mpMode: "rivals", // "rivals" | "coop"
@@ -196,6 +199,11 @@
     return c.teamId === mpSession.guestTeamId;
   }
 
+  // Rival guest team is human-driven on the host, so never treat it as AI
+  function isGuestRivalTeam(teamId) {
+    return mpSession.role === "host" && mpSession.mpMode !== "coop" && !!teamId && teamId === mpSession.guestTeamId;
+  }
+
   function getLocalTeam() {
     const tid = (mpSession.role === "guest" && mpSession.mpMode === "rivals")
       ? mpSession.guestTeamId
@@ -204,10 +212,30 @@
   }
 
   // Game saves win over logs: on a full storage, drop old logs one at a time and retry
+  // savedAt of the save this page last wrote or resumed, per storage key
+  const saveStamps = {};
+  let staleWarned = false;
+
+  function isStaleTab(key) {
+    if (!(key in saveStamps)) return false;
+    let stored = null;
+    try { stored = JSON.parse(localStorage.getItem(key) || "null"); } catch (_) {}
+    return !stored || stored.savedAt !== saveStamps[key];
+  }
+
   function saveGameData(key, value) {
+    if (isStaleTab(key)) {
+      if (!staleWarned) {
+        staleWarned = true;
+        fmLog("event", "SAVE_SKIPPED_STALE_TAB", null, {});
+        window.alert("Esta partida cambió o se borró en otra pestaña. Desde esta no se guarda: recarga la página.");
+      }
+      return;
+    }
     for (;;) {
       try {
         localStorage.setItem(key, value);
+        saveStamps[key] = JSON.parse(value).savedAt;
         return;
       } catch (e) {
         if (!fmLog("freeStorage")) throw e;
@@ -215,15 +243,25 @@
     }
   }
 
-  function saveBinottoState(roundOverride = null) {
+  // Saved snapshot of a career: a finished GP is stored as the next round (or as season over)
+  function careerForSave(c) {
+    const copy = { ...c };
+    if (copy.gpDone) {
+      delete copy.gpDone;
+      const calendar = c.calendarIds || CIRCUITS;
+      if (copy.roundIdx >= calendar.length - 1) copy.seasonOver = true;
+      else copy.roundIdx++;
+    }
+    return copy;
+  }
+
+  function saveBinottoState() {
     if (!binotto || !binotto.active) return;
     try {
-      const copy = {
-        ...binotto,
-        roundIdx: roundOverride !== null ? roundOverride : binotto.roundIdx,
-      };
+      const copy = careerForSave(binotto);
       saveGameData(BINOTTO_STORAGE_KEY, JSON.stringify({
         binotto: copy,
+        race: raceCheckpoint(),
         selectedTeamId,
         myTeamConfig: JSON.parse(JSON.stringify(myTeamConfig)),
         savedAt: Date.now(),
@@ -249,22 +287,21 @@
   }
 
   function clearBinottoState() {
+    delete saveStamps[BINOTTO_STORAGE_KEY];
     try { localStorage.removeItem(BINOTTO_STORAGE_KEY); } catch (_) {}
   }
 
-  function saveChampionshipState(roundOverride = null) {
+  function saveChampionshipState() {
     if (gameMode === "binotto") {
-      saveBinottoState(roundOverride);
+      saveBinottoState();
       return;
     }
     if (!champ || !champ.active) return;
     try {
-      const champCopy = {
-        ...champ,
-        roundIdx: roundOverride !== null ? roundOverride : champ.roundIdx,
-      };
+      const champCopy = careerForSave(champ);
       saveGameData(CHAMP_STORAGE_KEY, JSON.stringify({
         champ: champCopy,
+        race: raceCheckpoint(),
         selectedTeamId,
         myTeamConfig: JSON.parse(JSON.stringify(myTeamConfig)),
         savedAt: Date.now(),
@@ -289,6 +326,7 @@
   }
 
   function clearChampionshipState() {
+    delete saveStamps[CHAMP_STORAGE_KEY];
     try { localStorage.removeItem(CHAMP_STORAGE_KEY); } catch (_) {}
   }
 
@@ -643,6 +681,7 @@
   }
 
   function initBinottoCareer() {
+    delete saveStamps[BINOTTO_STORAGE_KEY]; // a brand new career may replace the stored one
     syncTeamsFromMode();
     const baseTeam = TEAMS.find((t) => t.id === selectedTeamId) || TEAMS[0];
     const calIds = (typeof BINOTTO_CALENDARS !== "undefined" && BINOTTO_CALENDARS[binottoSeasonLen])
@@ -691,6 +730,7 @@
   }
 
   function resetChampionship() {
+    delete saveStamps[CHAMP_STORAGE_KEY];
     const driverPts = {}, teamPts = {};
     TEAMS.forEach((t) => {
       teamPts[t.id] = 0;
@@ -708,10 +748,26 @@
   function refreshForecastAndPlans(circuit) {
     const team = getLocalTeam();
     if (team) document.documentElement.style.setProperty("--team-accent", team.color);
-    const existingActual = cachedCircuitWeather.circuitId === circuit.id ? cachedCircuitWeather.actual : null;
-    pendingForecast = FMPlanner.buildWeatherCurve(circuit, team, existingActual);
-    if (!existingActual) {
-      cachedCircuitWeather = { circuitId: circuit.id, actual: pendingForecast.actual };
+    if (cachedCircuitWeather.circuitId !== circuit.id || !cachedCircuitWeather.actual) {
+      cachedCircuitWeather = { circuitId: circuit.id, actual: null, radars: {} };
+    }
+    const cache = cachedCircuitWeather;
+    cache.radars = cache.radars || {};
+    const key = `${team.id}:${team.strategyIQ}`;
+    // A career keeps the weather of its round: a reload must not re-roll it
+    const wx = champ && wizContinueChamp ? champ.wx : null;
+    const wxSeasonMatch = wx && wx.round === champ.roundIdx && wx.season === (champ.season || 1) && wx.circuitId === circuit.id;
+    const wxPlan = wxSeasonMatch && typeof wx.key === "string" ? FMLobbyCore.sanitizeWeatherPlan(wx.plan) : null;
+    if (wxPlan) {
+      cache.actual = wxPlan.actual;
+      cache.radars[wx.key] = wxPlan;
+    }
+    pendingForecast = cache.radars[key] || FMPlanner.buildWeatherCurve(circuit, team, cache.actual);
+    cache.radars[key] = pendingForecast;
+    if (!cache.actual) cache.actual = pendingForecast.actual;
+    if (wizContinueChamp && champ && !champ.gpDone && !(wxPlan && wx.key === key)) {
+      champ.wx = { round: champ.roundIdx, season: champ.season || 1, circuitId: circuit.id, key, plan: pendingForecast };
+      saveChampionshipState();
     }
     driverPlans = [
       FMPlanner.buildDefaultPlan(circuit, pendingForecast, 0),
@@ -847,7 +903,8 @@
           || (savedB.myTeamConfig && savedB.selectedTeamId === "myteam_p1" ? savedB.myTeamConfig : null);
         const cirId = b.calendarIds[b.roundIdx];
         const cir = CIRCUITS.find((c) => c.id === cirId) || CIRCUITS[0];
-        bText.textContent = `${t ? t.name : savedB.selectedTeamId} · Temp ${b.season || 1} · Ronda ${b.roundIdx + 1}/${b.calendarIds.length} (${cir.flag} ${cir.name}) · $${(b.budgetM ?? 0).toFixed(1)}M`;
+        const where = b.seasonOver ? "Fin de temporada: Consejo Mundial FIA" : `Ronda ${b.roundIdx + 1}/${b.calendarIds.length} (${cir.flag} ${cir.name})`;
+        bText.textContent = `${t ? t.name : savedB.selectedTeamId} · Temp ${b.season || 1} · ${where} · $${(b.budgetM ?? 0).toFixed(1)}M`;
         bBanner.classList.remove("hidden");
       } else {
         bBanner.classList.add("hidden");
@@ -858,12 +915,18 @@
   const btnResumeChamp = document.getElementById("btn-resume-champ");
   if (btnResumeChamp) {
     btnResumeChamp.onclick = () => {
+      if (mpSession.role === "guest") return;
       const saved = loadChampionshipState();
       if (!saved) return;
+      if (mpSession.role === "host" && validSavedRace(saved, saved.champ, CIRCUITS.map((c) => c.id))) {
+        lobbyToast("Termina primero la carrera guardada en solitario", "warn");
+        return;
+      }
       if (saved.myTeamConfig && typeof saved.myTeamConfig === "object") {
         myTeamConfig = saved.myTeamConfig;
         saveMyTeamConfig();
       }
+      saveStamps[CHAMP_STORAGE_KEY] = saved.savedAt;
       champ = saved.champ;
       fmLog("event", "CHAMPIONSHIP_RESUMED", null, { round: saved.champ.roundIdx + 1 });
       binotto = null;
@@ -873,12 +936,13 @@
       rebuildActiveTeamsGrid();
       document.querySelectorAll("#mode-picks .m-btn").forEach((b) => b.classList.toggle("active", b.dataset.mode === "championship"));
       btnStandings.classList.remove("hidden");
-      openSetup(true);
+      if (!resumeSavedRace(saved, champ)) openSetup(true);
     };
   }
   const btnDiscardChamp = document.getElementById("btn-discard-champ");
   if (btnDiscardChamp) {
     btnDiscardChamp.onclick = () => {
+      if (!window.confirm("¿Borrar esta partida guardada? No se puede deshacer.")) return;
       clearChampionshipState();
       updateResumeBanner();
     };
@@ -887,12 +951,18 @@
   const btnResumeBinotto = document.getElementById("btn-resume-binotto");
   if (btnResumeBinotto) {
     btnResumeBinotto.onclick = () => {
+      if (mpSession.role === "guest") return;
       const saved = loadBinottoState();
       if (!saved) return;
+      if (mpSession.role === "host" && validSavedRace(saved, saved.binotto, saved.binotto.calendarIds)) {
+        lobbyToast("Termina primero la carrera guardada en solitario", "warn");
+        return;
+      }
       if (saved.myTeamConfig && typeof saved.myTeamConfig === "object") {
         myTeamConfig = saved.myTeamConfig;
         saveMyTeamConfig();
       }
+      saveStamps[BINOTTO_STORAGE_KEY] = saved.savedAt;
       binotto = saved.binotto;
       binotto.active = true;
       fmLog("event", "CAREER_RESUMED", null, { round: binotto.roundIdx + 1, season: binotto.season, budgetM: binotto.budgetM });
@@ -903,18 +973,21 @@
       document.querySelectorAll("#mode-picks .m-btn").forEach((b) => b.classList.toggle("active", b.dataset.mode === "binotto"));
       rebuildActiveTeamsGrid();
       btnStandings.classList.remove("hidden");
-      openSetup(true);
+      if (resumeSavedRace(saved, binotto)) return;
+      if (!resumeSeasonOver()) openSetup(true);
     };
   }
   const btnDiscardBinotto = document.getElementById("btn-discard-binotto");
   if (btnDiscardBinotto) {
     btnDiscardBinotto.onclick = () => {
+      if (!window.confirm("¿Borrar esta partida guardada? No se puede deshacer.")) return;
       clearBinottoState();
       updateResumeBanner();
     };
   }
 
   function openSetup(continueChamp = false) {
+    if (raceInProgress()) parkRace();
     if (logSessionReady) fmLog("endSession", continueChamp ? "next_round" : "back_to_menu");
     logSessionReady = true;
     if (lightsInterval) { clearInterval(lightsInterval); lightsInterval = null; }
@@ -1268,8 +1341,16 @@
       lobbyOpen();
       return;
     }
+    if (!confirmOverwriteCareer()) return;
     launchRace();
   };
+
+  // A new career overwrites the saved one of the same mode
+  function confirmOverwriteCareer() {
+    const saved = !wizContinueChamp && ((gameMode === "championship" && loadChampionshipState())
+      || (gameMode === "binotto" && loadBinottoState()));
+    return !saved || window.confirm("Ya tienes una partida guardada de este modo. Si empiezas otra, se borrará. ¿Continuar?");
+  }
 
   function launchRace() {
     if (gameMode === "championship" && !champ) {
@@ -1327,7 +1408,7 @@
     if (!binotto || !factoryModal) return;
     const team = TEAMS.find((t) => t.id === selectedTeamId) || TEAMS[0];
     const dev = binotto.teamsDev[team.id] || { carPerf: team.carPerf, reliability: team.reliability ?? 85, pitSkill: team.pitSkill, strategyIQ: team.strategyIQ };
-    const canBuy = !state || state.phase === "FINISHED";
+    const canBuy = !raceInProgress();
     const catalog = typeof GREY_PARTS_CATALOG !== "undefined" ? GREY_PARTS_CATALOG : [];
     const greyBonus = (binotto.greyParts || []).reduce((s, id) => {
       const gp = catalog.find((x) => x.id === id);
@@ -1524,7 +1605,8 @@
         }
         logFactoryAction(act, facBudgetBefore);
         syncTeamsFromMode();
-        saveBinottoState();
+        // Buying while preparing a NEW career must not overwrite the saved one
+        if (wizContinueChamp || binotto.gpDone || binotto.seasonOver) saveBinottoState();
         updateBinottoTopbarHUD();
         renderFactoryModal();
       };
@@ -1540,6 +1622,16 @@
   if (btnFactoryEnd) btnFactoryEnd.onclick = openFactoryModal;
 
   // ===== END-OF-SEASON FIA WORLD MOTOR SPORT COUNCIL (#fia-vote-modal) =====
+  // A career saved after its last GP goes straight to the council (old saves: WCC prize already paid)
+  function resumeSeasonOver() {
+    if (!binotto || !(binotto.seasonOver || binotto._wccPaidSeason === binotto.season)) return false;
+    binotto.seasonOver = true;
+    setupModal.classList.add("hidden");
+    lobbyClose();
+    openFiaVoteModal();
+    return true;
+  }
+
   function openFiaVoteModal() {
     if (!binotto || !fiaVoteModal) return;
     const allDrivers = [];
@@ -1557,15 +1649,27 @@
     }
     updateBinottoTopbarHUD();
 
-    const proposals = typeof FIA_RULE_PROPOSALS !== "undefined" ? [...FIA_RULE_PROPOSALS] : [];
-    for (let i = proposals.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      [proposals[i], proposals[j]] = [proposals[j], proposals[i]];
+    const allProposals = typeof FIA_RULE_PROPOSALS !== "undefined" ? FIA_RULE_PROPOSALS : [];
+    // Reuse the picks saved for this season so a reload does not re-roll the council
+    const savedPicks = binotto.fiaPicks;
+    const canReuse = !!savedPicks && savedPicks.season === binotto.season && Array.isArray(savedPicks.picks) && savedPicks.picks.length === 3
+      && savedPicks.picks.every((sp) => allProposals.some((p) => p.id === sp.id) && Number.isInteger(sp.aiYes) && sp.aiYes >= 4 && sp.aiYes <= 6);
+    let picked;
+    if (canReuse) {
+      picked = savedPicks.picks.map((sp) => ({ proposal: allProposals.find((p) => p.id === sp.id), aiYes: sp.aiYes, aiNo: 10 - sp.aiYes, playerVote: null }));
+    } else {
+      const proposals = [...allProposals];
+      for (let i = proposals.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [proposals[i], proposals[j]] = [proposals[j], proposals[i]];
+      }
+      picked = proposals.slice(0, 3).map((p) => {
+        const aiYes = 4 + Math.floor(Math.random() * 3); // 4..6 YES out of 10 AI teams
+        return { proposal: p, aiYes, aiNo: 10 - aiYes, playerVote: null };
+      });
+      binotto.fiaPicks = { season: binotto.season, picks: picked.map((item) => ({ id: item.proposal.id, aiYes: item.aiYes })) };
+      saveBinottoState();
     }
-    const picked = proposals.slice(0, 3).map((p) => {
-      const aiYes = 4 + Math.floor(Math.random() * 3); // 4..6 YES out of 10 AI teams
-      return { proposal: p, aiYes, aiNo: 10 - aiYes, playerVote: null };
-    });
 
     const titleEl = document.getElementById("fia-vote-title");
     const bodyEl = document.getElementById("fia-vote-body");
@@ -1619,6 +1723,7 @@
     const btnNextSeason = document.getElementById("btn-next-season");
     if (btnNextSeason) {
       btnNextSeason.onclick = () => {
+        if (!binotto || (!binotto.gpDone && !binotto.seasonOver)) return;
         const nextRules = { doubleFinale: false, reverseTop8: false, twoStopsDry: false, noDRS: false, underdogSub: false };
         picked.forEach((item) => {
           const yesTotal = item.aiYes + (item.playerVote === "yes" ? 1 : 0);
@@ -1632,12 +1737,14 @@
         if (nextRules.underdogSub) {
           binotto.budgetM = +(binotto.budgetM + 3.5).toFixed(2);
         }
+        binotto.gpDone = false;
+        binotto.seasonOver = false;
         binotto.season++;
         binotto.roundIdx = 0;
         Object.keys(binotto.driverPts).forEach((k) => { binotto.driverPts[k] = 0; });
         Object.keys(binotto.teamPts).forEach((k) => { binotto.teamPts[k] = 0; });
         champ = binotto;
-        saveBinottoState(0);
+        saveBinottoState();
         updateBinottoTopbarHUD();
         fiaVoteModal.classList.add("hidden");
         openSetup(true);
@@ -1676,6 +1783,14 @@
       leaveRoom(true);
       return;
     }
+    // Quitting a non-career race or a hosted one loses it; a solo career race stays saved
+    const quitText = champ
+      ? "La carrera quedará guardada: hay que terminarla en solitario antes de seguirla en 2J. ¿Salir?"
+      : "La carrera en curso se perderá. ¿Salir?";
+    if ((!champ || mpSession.role === "host") && !window.confirm(quitText)) {
+      pauseModal.classList.remove("hidden");
+      return;
+    }
     openSetup(false);
   };
   window.addEventListener("keydown", (e) => {
@@ -1701,6 +1816,12 @@
 
   // ===== LIVE IN-RACE STRATEGY RE-PLANNER =====
   let liveStratPrevPaused = false;
+  // Guest plan edits go to the host, which runs the pit calls
+  function sendGuestPlan(c) {
+    if (mpSession.role !== "guest" || !window.FMNet2P || !c || !c.plan) return;
+    FMNet2P.send({ type: "PLAN_SYNC", carId: c.id, plan: { startTire: c.plan.startTire, stops: c.plan.stops } });
+  }
+
   function renderLiveStrategyModal() {
     if (!state) return;
     const cir = currentCircuit;
@@ -1757,6 +1878,7 @@
           const defTire = state.weather >= WET_LIGHT ? "I" : (c.tire === "S" ? "M" : "S");
           c.plan.stops.push({ lap: newLap, tire: defTire });
           c.alertedStops.clear();
+          sendGuestPlan(c);
           renderLiveStrategyModal();
         };
       }
@@ -1777,13 +1899,14 @@
             <button type="button" data-act="tire" style="color:${TIRES[st.tire].color};border:1px solid ${TIRES[st.tire].color};background:#0b0e15">${st.tire}</button>
             <button type="button" data-act="del" class="del-stop">×</button>
           `;
-          chip.querySelector('[data-act="minus"]').onclick = () => { st.lap = Math.max(c.lap, st.lap - 1); c.alertedStops.clear(); renderLiveStrategyModal(); };
-          chip.querySelector('[data-act="plus"]').onclick = () => { st.lap = Math.min(L - 1, st.lap + 1); c.alertedStops.clear(); renderLiveStrategyModal(); };
+          chip.querySelector('[data-act="minus"]').onclick = () => { st.lap = Math.max(c.lap, st.lap - 1); c.alertedStops.clear(); sendGuestPlan(c); renderLiveStrategyModal(); };
+          chip.querySelector('[data-act="plus"]').onclick = () => { st.lap = Math.min(L - 1, st.lap + 1); c.alertedStops.clear(); sendGuestPlan(c); renderLiveStrategyModal(); };
           chip.querySelector('[data-act="tire"]').onclick = () => {
             st.tire = allCompounds[(allCompounds.indexOf(st.tire) + 1) % allCompounds.length];
+            sendGuestPlan(c);
             renderLiveStrategyModal();
           };
-          chip.querySelector('[data-act="del"]').onclick = () => { c.plan.stops.splice(realIdx, 1); renderLiveStrategyModal(); };
+          chip.querySelector('[data-act="del"]').onclick = () => { c.plan.stops.splice(realIdx, 1); sendGuestPlan(c); renderLiveStrategyModal(); };
           stopsEl.appendChild(chip);
         });
       }
@@ -1854,7 +1977,7 @@
 
   // Red Flag resume button
   document.getElementById("btn-redflag-resume").onclick = () => {
-    if (!state) return;
+    if (!(state && state.phase === "RED_FLAG" && mpSession.role !== "guest")) return;
     const pCars = state.cars.filter((c) => c.isPlayer && !c.dnf);
     pCars.forEach((c, idx) => {
       const chosen = redFlagChoice[idx] || c.tire;
@@ -1874,7 +1997,9 @@
     const isWet = state.weather >= WET_LIGHT;
     const isHeavy = state.weather >= WET_HEAVY;
     state.cars.filter((c) => !c.isPlayer && !c.dnf).forEach((c) => {
-      if (isWet) {
+      if (c.isRemoteHuman && c._rfTire) {
+        c.tire = c._rfTire;
+      } else if (isWet) {
         c.tire = isHeavy ? "W" : "I";
       } else {
         let dryChoice = currentCircuit.totalLaps - c.lap <= 4 ? "S" : "M";
@@ -1893,10 +2018,10 @@
       c.doubleStacked = false;
       c.wasPitOutLap = true;
     });
-    // Regroup active cars on standing grid at start of current lap
+    // Regroup on the grid for the lap after the interrupted one (that lap counts as done)
     _frameSorted = null;
     const activeSorted = getSortedCars().filter((c) => !c.dnf && !c.finished);
-    const restartLap = Math.max(1, Math.floor(activeSorted[0] ? activeSorted[0].progress : 1));
+    const restartLap = Math.min(currentCircuit.totalLaps - 1, Math.max(1, Math.floor(activeSorted[0] ? activeSorted[0].progress : 0) + 1));
     activeSorted.forEach((c, idx) => {
       const row = Math.floor(idx / 2);
       c.progress = restartLap - 0.008 - row * 0.0110 - (idx % 2) * 0.0052;
@@ -1919,6 +2044,7 @@
     if (mpSession.role === "host" && window.FMNet2P && FMNet2P.getState().connected) {
       FMNet2P.send({
         type: "REDFLAG_RESUME_SYNC",
+        n: snapSeq,
         cars: state.cars.map((c) => ({
           id: c.id,
           tire: c.tire,
@@ -1934,7 +2060,7 @@
   };
 
   // ===== INITIALIZE RACE (22 / 24 / 26 CARS) =====
-  function initRace(startWithQualy = false) {
+  function initRace(startWithQualy = false, ckpt = null) {
     const cir = currentCircuit;
     const pTeam = TEAMS.find((t) => t.id === selectedTeamId) || TEAMS[0];
     const localTeam = getLocalTeam();
@@ -1957,7 +2083,7 @@
     const cars = [];
     TEAMS.forEach((team) => {
       const dev = isBin && binotto.teamsDev ? binotto.teamsDev[team.id] : null;
-      const aiGrey = team.id !== selectedTeamId && dev && dev.greyPartId ? catalog.find((x) => x.id === dev.greyPartId) : null;
+      const aiGrey = team.id !== selectedTeamId && !isGuestRivalTeam(team.id) && dev && dev.greyPartId ? catalog.find((x) => x.id === dev.greyPartId) : null;
       team.drivers.forEach((drv, dIdx) => {
         const isHostTeam = team.id === selectedTeamId;
         const isPlayer = isLocalControlledCar({ teamId: team.id, driverIdx: dIdx });
@@ -1970,7 +2096,7 @@
           morale = binotto.morale[dIdx] ?? 82;
         } else if (isBin && !isHostTeam) {
           if (aiGrey) carPerf = Math.min(104, carPerf + aiGrey.perfBonus);
-          if (binotto.t34Enabled && carPerf >= 92 && Math.random() < 0.16) aiT34Ammo = 1;
+          if (binotto.t34Enabled && carPerf >= 92 && !isGuestRivalTeam(team.id) && Math.random() < 0.16) aiT34Ammo = 1;
         }
         const reliability = dev ? dev.reliability : (team.reliability ?? 85);
         const qualiScore = carPerf * 0.62 + drv.pace * 0.38 + (Math.random() - 0.5) * 4.8;
@@ -2106,6 +2232,13 @@
       log: { events: [], lapSnapshots: [] },
     };
     _frameSorted = null;
+    if (ckpt) {
+      applyRaceCheckpoint(ckpt, cir);
+      if (state.fastestLap.code && Number.isFinite(state.fastestLap.time)) {
+        elFL.textContent = `⚡ VR: ${state.fastestLap.code} ${formatTime(state.fastestLap.time)}`;
+        elFL.classList.remove("hidden");
+      }
+    }
 
     startLogSession();
     logEvent("SESSION_START", null, { speed: speedMult, circuit: cir.id, mode: gameMode, cars: cars.length });
@@ -2116,7 +2249,22 @@
     buildDriverCards();
     updateTimingUI();
     updateBinottoTopbarHUD();
-    if (startWithQualy) {
+    if (ckpt) {
+      // Resume without rolling anything again: the times and the weather already exist
+      if (ckpt.phase === "QUALY") {
+        state.phase = "QUALY";
+        startExpressQualy(false);
+      } else if (ckpt.phase === "RED_FLAG") {
+        state.phase = "RED_FLAG";
+        showRedFlagModal(state._redFlagReason);
+      } else if (ckpt.phase === "RACING") {
+        state.phase = "RACING";
+        addRadio("💾", "Carrera recuperada donde la dejaste.");
+        openPauseMenu(); // starts paused
+      } else {
+        showLightsSequence();
+      }
+    } else if (startWithQualy) {
       rollExpressQualyTimes(state.cars, cir);
       sendRaceStartSync();
       startExpressQualy(false);
@@ -2124,6 +2272,7 @@
       sendRaceStartSync();
       showLightsSequence();
     }
+    saveRaceCheckpoint();
   }
 
   // ===== MINI-QUALY EXPRESS Q3 (#qualy-modal) =====
@@ -2721,7 +2870,7 @@
     const order = getSortedCars();
     const idx = order.indexOf(c);
     const target = idx > 0 ? order[idx - 1] : null;
-    if (!target || target.dnf || target.pitState !== "TRACK") return rejectCmd(c, "t34", "no_target");
+    if (!target || target.dnf || target.finished || target.pitState !== "TRACK") return rejectCmd(c, "t34", "no_target");
     const gapSec = (target.progress - c.progress) * currentCircuit.baseLapSec;
     if (gapSec > 0 && gapSec <= 1.25) {
       fireT34Cannon(c, target);
@@ -2759,6 +2908,8 @@
       executeTeamOrder(car);
     } else if (cmd === "t34") {
       executeT34Order(car);
+    } else if (cmd === "rfTire" && Object.prototype.hasOwnProperty.call(TIRES, val) && state.phase === "RED_FLAG" && car.isRemoteHuman) {
+      car._rfTire = val;
     }
   }
 
@@ -3039,16 +3190,33 @@
     state.redFlag = true;
     state.redFlagUsed = true;
     state.phase = "RED_FLAG";
+    state._redFlagReason = reason;
+    state._ckptDirty = true;
     logEvent("RED_FLAG", null, { reason });
     addRadio("🚩 BANDERA ROJA", `¡${reason}! Carrera detenida — cambio de neumáticos GRATIS.`, "warn");
+    // Forget tyre picks from a previous red flag
+    state.cars.forEach((c) => { c._rfTire = null; });
+    showRedFlagModal(reason);
+  }
 
+  function showRedFlagModal(reason) {
     document.getElementById("redflag-reason").textContent = `${reason} — Cambio de neumáticos GRATIS`;
     const wrap = document.getElementById("redflag-tires");
     wrap.innerHTML = "";
+    const isGuest = mpSession.role === "guest";
+    const resumeBtn = document.getElementById("btn-redflag-resume");
+    resumeBtn.classList.toggle("hidden", isGuest);
+    if (isGuest) {
+      const waiting = document.createElement("div");
+      waiting.className = "st-row";
+      waiting.textContent = "Esperando a que el anfitrión relance la carrera…";
+      wrap.appendChild(waiting);
+    }
     const pCars = state.cars.filter((c) => c.isPlayer && !c.dnf);
     const opts = state.weather >= WET_LIGHT ? ["I", "W", "S", "M"] : ["S", "M", "H", "I"];
     pCars.forEach((c, idx) => {
       redFlagChoice[idx] = state.weather >= WET_HEAVY ? "W" : state.weather >= WET_LIGHT ? "I" : "S";
+      if (isGuest) sendGuestPlayerCmd(c, "rfTire", redFlagChoice[idx]);
       const row = document.createElement("div");
       row.className = "st-row";
       row.innerHTML = `<span>#${c.num} ${esc(c.name)} (actual: ${c.tire} ${Math.round(c.tireLife)}%)</span>`;
@@ -3062,6 +3230,7 @@
           redFlagChoice[idx] = t;
           picks.querySelectorAll("button").forEach((x) => x.className = "");
           b.className = `sel-${t}`;
+          if (isGuest) sendGuestPlayerCmd(c, "rfTire", t);
         };
         picks.appendChild(b);
       });
@@ -3119,7 +3288,7 @@
   }
 
   function fireT34Cannon(shooter, target) {
-    if (!state || state.phase !== "RACING" || !shooter || !target || shooter.dnf || target.dnf) return;
+    if (!state || state.phase !== "RACING" || !shooter || !target || shooter.dnf || target.dnf || target.finished) return;
     if (isRemoteHumanCar(shooter) && mpSession.mpMode === "rivals" && gameMode === "binotto" && binotto && binotto.t34Enabled) {
       if (mpSession.guestT34Ammo <= 0) return;
       mpSession.guestT34Ammo--;
@@ -3131,6 +3300,7 @@
       if ((shooter.aiT34Ammo || 0) <= 0) return;
       shooter.aiT34Ammo--;
     }
+    state._ckptDirty = true;
 
     if (window.FMAudio) FMAudio.playExplosion();
     if (window.FMView3D && FMView3D.triggerExplosion) FMView3D.triggerExplosion(target.id);
@@ -3144,6 +3314,7 @@
     if (hit) {
       target.dnf = true;
       target.dnfReason = "Volado por T-34 (85mm)";
+      state._ckptDirty = true;
       target.targetLateral = 16.5;
       _frameSorted = null;
       logEvent("T34_FIRED", shooter.code, { hit: true, target: target.code });
@@ -3199,6 +3370,7 @@
     if (leaderLap > state.lastLoggedLap && leaderProg >= 0.05) {
       state.lastLoggedLap = leaderLap;
       recordLapSnapshot(leaderLap);
+      saveRaceCheckpoint();
     }
 
     // Neutralization timers (NO ghost SC/VSC — all neutralizations are now triggered by real driver crashes or mechanical DNFs!)
@@ -3454,7 +3626,7 @@
       c.drsActive = drsAllowed && inDRSZone(lapFrac) && ahead && ahead.pitState === "TRACK" && gapSec > 0 && gapSec < 1.05;
       const drsMult = c.drsActive ? (1 + 0.03 * cir.overtakeEase) : 1.0;
 
-      const effPace = c.paceStat + (gameMode === "binotto" && c.isPlayer ? ((c.morale - 70) / 30) * 2.0 : 0);
+      const effPace = c.paceStat + (gameMode === "binotto" && c.teamId === selectedTeamId ? ((c.morale - 70) / 30) * 2.0 : 0);
       const skillFactor = 0.96 + ((c.carPerf * 0.65 + effPace * 0.35) - 80) * 0.0024;
       const cornerFactor = cornerSpeedFactor(lapFrac);
       // Under VSC everyone holds 65% delta (gaps stay frozen).
@@ -3500,6 +3672,7 @@
         if (Math.random() < simDt * crashRatePerSec) {
           c.dnf = true;
           c.dnfReason = onSlicksInRain ? "Aquaplaning / Muro" : "Choque";
+          state._ckptDirty = true;
           c.targetLateral = 17;
           logEvent("DNF_CRASH", c.code, {
             team: c.teamName,
@@ -3521,6 +3694,7 @@
       if (c.lap >= 2 && c.lap < cir.totalLaps && Math.random() < simDt * mechProb) {
         c.dnf = true;
         c.dnfReason = Math.random() < 0.65 ? "Motor" : "Hidráulico";
+        state._ckptDirty = true;
         c.targetLateral = 16;
         logEvent("DNF_MECHANICAL", c.code, { team: c.teamName, reason: c.dnfReason, lap: c.lap });
         addRadio("ABANDONO " + c.code, `¡${c.name} (${c.teamName}) abandona por fallo de ${c.dnfReason}!`, "warn");
@@ -3758,14 +3932,13 @@
 
       if (champ) {
         applyChampionshipPoints(finalSorted);
+        champ.gpDone = true; // reloading must not run this GP again
         if (gameMode === "binotto" && binotto && binotto.active) {
           lastBinottoPostRace = runBinottoEconomyAndRD(finalSorted, inspectionSummary);
-          const activeCal = getActiveCalendarCircuits();
-          if (binotto.roundIdx >= activeCal.length - 1) saveBinottoState(binotto.roundIdx);
-          else saveBinottoState(binotto.roundIdx + 1);
+          saveBinottoState();
         } else {
           if (champ.roundIdx >= CIRCUITS.length - 1) clearChampionshipState();
-          else saveChampionshipState(champ.roundIdx + 1);
+          else saveChampionshipState();
         }
       }
 
@@ -3805,7 +3978,7 @@
           result.text = `🚨 FIA: Pieza confiscada (${gp ? gp.name : removedId}) + multa -$1.0M`;
         } else {
           const hasFuel2019 = binotto.greyParts.includes("fuel_2019");
-          const pActive = sorted.filter((c) => c.isPlayer && !c.dnf);
+          const pActive = sorted.filter((c) => c.teamId === selectedTeamId && !c.dnf);
           const toDsq = hasFuel2019 ? pActive : (pActive[0] ? [pActive[0]] : []);
           toDsq.forEach((c) => {
             c.dnf = true;
@@ -3829,7 +4002,7 @@
 
     // AI grey parts scrutiny (25% catch rate)
     Object.entries(binotto.teamsDev || {}).forEach(([teamId, dev]) => {
-      if (teamId !== selectedTeamId && dev.greyPartId) {
+      if (teamId !== selectedTeamId && !isGuestRivalTeam(teamId) && dev.greyPartId) {
         if (Math.random() < 0.25) {
           state.cars.filter((c) => c.teamId === teamId && !c.dnf).forEach((c) => {
             c.dnf = true;
@@ -3853,7 +4026,7 @@
     const isDoubleFinale = !!(binotto.activeRules && binotto.activeRules.doubleFinale && binotto.roundIdx === activeCal.length - 1);
     const mult = isDoubleFinale ? 2 : 1;
 
-    const pEntries = finalSorted.map((c, idx) => ({ c, pos: idx + 1 })).filter((x) => x.c.isPlayer);
+    const pEntries = finalSorted.map((c, idx) => ({ c, pos: idx + 1 })).filter((x) => x.c.teamId === selectedTeamId);
     let gpPoints = 0;
     pEntries.forEach(({ c, pos }) => {
       if (c.dnf) return;
@@ -3867,7 +4040,7 @@
     let sponsorMet = false;
     if (sponsorObj) {
       if (sponsorObj.id === "finish_both") sponsorMet = pEntries.length === 2 && pEntries.every((x) => !x.c.dnf);
-      else if (sponsorObj.id === "gain_5") sponsorMet = pEntries.some((x) => !x.c.dnf && ((x.c.gridPos || x.pos) - x.pos) >= 5);
+      else if (sponsorObj.id === "gain_5") sponsorMet = pEntries.filter((x) => !x.c.dnf).reduce((sum, x) => sum + ((x.c.gridPos || x.pos) - x.pos), 0) >= 5;
       else if (sponsorObj.id === "top10_one") sponsorMet = pEntries.some((x) => !x.c.dnf && x.pos <= 10);
       else if (sponsorObj.id === "top8_one") sponsorMet = pEntries.some((x) => !x.c.dnf && x.pos <= 8);
       else if (sponsorObj.id === "double_pts") sponsorMet = pEntries.length === 2 && pEntries.every((x) => !x.c.dnf && x.pos <= 10);
@@ -3893,7 +4066,7 @@
     });
 
     // AI R&D progression (4..6 AI teams upgrade randomly + riskAppetite >= 0.48 grey part gamble)
-    const aiTeams = TEAMS.filter((t) => t.id !== selectedTeamId);
+    const aiTeams = TEAMS.filter((t) => t.id !== selectedTeamId && !isGuestRivalTeam(t.id));
     const shuffledAi = [...aiTeams].sort(() => Math.random() - 0.5);
     const upgradeCount = 4 + Math.floor(Math.random() * 3);
     const upgradedNames = [];
@@ -4089,7 +4262,8 @@
     const isFinalChampRace = champ && champ.roundIdx >= activeCal.length - 1;
     const isBin = gameMode === "binotto" && binotto && binotto.active;
     const isDoubleFinale = !!(isBin && binotto.activeRules && binotto.activeRules.doubleFinale && isFinalChampRace);
-    const mult = isDoubleFinale ? 2 : 1;
+    // Guest has no binotto state, so the host's multiplier comes in the sync message
+    const mult = mpSession.role === "guest" ? (state._ptsMult || 1) : (isDoubleFinale ? 2 : 1);
 
     document.getElementById("results-badge").textContent = isFinalChampRace
       ? (isBin ? `🏆 FIN DE TEMPORADA ${binotto.season}` : "🏆 FIN DEL CAMPEONATO MUNDIAL")
@@ -4187,6 +4361,8 @@
         const nextCir = activeCal[champ.roundIdx + 1] || CIRCUITS[0];
         btnNext.textContent = `➡️ Siguiente GP (${champ.roundIdx + 2}/${activeCal.length}): ${nextCir.flag} ${nextCir.name.split(" ")[0]}`;
         btnNext.onclick = () => {
+          if (!champ || !champ.gpDone) return; // a double click must not skip a round
+          champ.gpDone = false;
           champ.roundIdx++;
           saveChampionshipState();
           resultsModal.classList.add("hidden");
@@ -4998,6 +5174,7 @@
     if (mpSession.role !== "host" || !window.FMNet2P || !FMNet2P.getState().connected || !state) return;
     FMNet2P.send({
       type: "RACE_START_SYNC",
+      n: snapSeq,
       syncEpoch: state.syncEpoch || 1,
       phase: state.phase || "LIGHTS",
       raceTime: +(state.raceTime || 0).toFixed(2),
@@ -5066,6 +5243,7 @@
     if (mpSession.role !== "host" || !window.FMNet2P || !FMNet2P.getState().connected || !state) return;
     FMNet2P.send({
       type: "STATE_SNAP",
+      n: ++snapSeq,
       ep: state.syncEpoch || 1,
       raceTime: +(state.raceTime || 0).toFixed(2),
       phase: state.phase,
@@ -5109,6 +5287,8 @@
     if (mpSession.role !== "host" || !window.FMNet2P || !FMNet2P.getState().connected || !state) return;
     FMNet2P.send({
       type: "RACE_FINISH_SYNC",
+      n: snapSeq,
+      ptsMult: (gameMode === "binotto" && binotto && binotto.activeRules && binotto.activeRules.doubleFinale && binotto.roundIdx === getActiveCalendarCircuits().length - 1) ? 2 : 1,
       ep: state.syncEpoch || 1,
       fastestLap: serializeFastestLap(state.fastestLap),
       results: finalSorted.map((c) => ({
@@ -5198,6 +5378,10 @@
       const lobbySnap = lobby.core ? lobby.core.snap() : null;
       lobby.raceVer = lobbySnap ? lobbySnap.ver : -1;
       gameMode = msg.gameMode || "single";
+      // Drop any leftover solo career so the guest never resumes it mid-match
+      champ = null;
+      binotto = null;
+      binottoInitMeta = null;
       mpSession.mpMode = msg.mpMode === "coop" ? "coop" : "rivals";
       selectedTeamId = msg.hostTeamId || selectedTeamId;
       mpSession.guestTeamId = msg.guestTeamId || mpSession.guestTeamId;
@@ -5267,6 +5451,7 @@
       state = {
         syncEpoch: msg.syncEpoch || 1,
         _reverseTop8: !!msg.reverseTop8,
+        _snapN: msg.n || 0,
         cars,
         raceTime: msg.raceTime || 0,
         phase: targetPhase,
@@ -5318,8 +5503,11 @@
         startExpressQualy(true);
       } else if (targetPhase === "LIGHTS") {
         showLightsSequence();
+      } else if (targetPhase === "RED_FLAG") {
+        showRedFlagModal("Carrera detenida");
       }
     } else if (msg.type === "REDFLAG_RESUME_SYNC" && state) {
+      if (msg.n) state._snapN = Math.max(state._snapN || 0, msg.n);
       (msg.cars || []).forEach((rc) => {
         const c = state.cars.find((x) => x.id === rc.id);
         if (!c) return;
@@ -5355,6 +5543,8 @@
       }
 
       if (state.phase === "FINISHED" && msg.phase !== "FINISHED") return;
+      if (msg.n && msg.n <= (state._snapN || 0)) return; // older than a snapshot already applied
+      if (msg.n) state._snapN = msg.n;
 
       const prevPhase = state.phase;
       state.raceTime = msg.raceTime ?? state.raceTime;
@@ -5417,7 +5607,9 @@
         }
       } else if (msg.phase && msg.phase !== "FINISHED") {
         state.phase = msg.phase;
+        if (msg.phase === "RED_FLAG" && prevPhase !== "RED_FLAG") showRedFlagModal("Carrera detenida");
       }
+      if (redflagModal && (state.phase === "LIGHTS" || state.phase === "RACING")) redflagModal.classList.add("hidden");
 
       const nowMs = performance.now();
       (msg.cars || []).forEach((tuple) => {
@@ -5471,9 +5663,15 @@
         if (!state.explosions2D) state.explosions2D = [];
         state.explosions2D.push({ progress: msg.progress || 0, lateral: msg.lateral || 0, bornAt: performance.now(), durationMs: 1100 });
       }
+    } else if (msg.type === "PLAN_SYNC" && mpSession.role === "host" && state) {
+      const planCar = state.cars.find((x) => x.id === msg.carId);
+      if (planCar && isRemoteHumanCar(planCar)) {
+        planCar.plan = msg.plan;
+        planCar.alertedStops.clear();
+      }
     } else if (msg.type === "PLAYER_CMD" && mpSession.role === "host" && state) {
       const targetCar = state.cars.find((x) => x.id === msg.carId);
-      const known = ["pace", "ers", "nextTire", "box", "hold", "order", "t34"].includes(msg.cmd);
+      const known = ["pace", "ers", "nextTire", "box", "hold", "order", "t34", "rfTire"].includes(msg.cmd);
       if (targetCar && isRemoteHumanCar(targetCar) && known) {
         logCmd(targetCar, msg.cmd, msg.val, "guest_remote");
         applyPlayerCommand(targetCar, msg.cmd, msg.val);
@@ -5487,6 +5685,7 @@
       // Finish of a race whose start has not arrived yet, or a repeat: the lobby snapshot triggers a resync if needed
       if (msg.ep !== state.syncEpoch || lobby.resultsEp === msg.ep) return;
       state.phase = "FINISHED";
+      state._ptsMult = msg.ptsMult || 1;
       if (msg.fastestLap) state.fastestLap = msg.fastestLap;
       (msg.results || []).forEach((res) => {
         const c = state.cars.find((x) => x.id === res.id);
@@ -5627,8 +5826,13 @@
     if (guestTeam && guestTeam.id !== hostTeam.id) {
       accTeam = { ...hostTeam, strategyIQ: Math.round((hostTeam.strategyIQ + guestTeam.strategyIQ) / 2) };
     }
-    pendingForecast = FMPlanner.buildWeatherCurve(circuit, accTeam, null);
-    cachedCircuitWeather = { circuitId: circuit.id, actual: pendingForecast.actual };
+    // Reuse the circuit's cached actual so stepping back in the lobby does not re-roll the weather
+    const cachedActual = cachedCircuitWeather.circuitId === circuit.id ? cachedCircuitWeather.actual : null;
+    const radars = cachedActual ? (cachedCircuitWeather.radars || {}) : {};
+    const radarKey = `${accTeam.id}:${accTeam.strategyIQ}`;
+    pendingForecast = radars[radarKey] || FMPlanner.buildWeatherCurve(circuit, accTeam, cachedActual);
+    radars[radarKey] = pendingForecast;
+    cachedCircuitWeather = { circuitId: circuit.id, actual: pendingForecast.actual, radars };
     return pendingForecast;
   }
 
@@ -5668,10 +5872,8 @@
         data.t34 = !!(chkT34El && chkT34El.checked);
         // Finished race: the next round is what a reload must resume (season end starts fresh)
         let career = champ;
-        if (career && data.stage === "results") {
-          const last = career.roundIdx >= getActiveCalendarCircuits().length - 1;
-          career = last ? null : { ...career, roundIdx: career.roundIdx + 1 };
-        }
+        if (career && career.gpDone && gameMode !== "binotto" && career.roundIdx >= CIRCUITS.length - 1) career = null;
+        else if (career) career = careerForSave(career);
         data.champ = career;
         data.circuitId = currentCircuit.id;
         data.selectedTeamId = selectedTeamId;
@@ -5796,6 +5998,146 @@
     return !!(state && ["RACING", "LIGHTS", "QUALY", "RED_FLAG"].includes(state.phase));
   }
 
+  // ===== RACE CHECKPOINT (stored in the career save, so a reload resumes the GP) =====
+  const CKPT_STATE_NUM = ["raceTime", "weather", "trackRubber", "scTimer", "scTotalDuration", "lastNeutralEndTime", "lastLoggedLap"];
+  const CKPT_STATE_BOOL = ["hadRain", "safetyCar", "vsc", "scUnlapped", "scUsed", "vscUsed", "redFlag", "redFlagUsed"];
+  const CKPT_NUM = ["gridPos", "qualiScore", "progress", "lap", "lapStartTime", "lastLapTime", "bestLapTime", "tireLife", "ers", "pitTimer", "pitStopDuration", "pitCount", "lateral", "targetLateral", "finishTime", "lettingPassTimer", "orderCooldown", "complainCooldown", "aiPitLap", "lastAiDecisionLap", "fiaTimePenalty", "aiT34Ammo", "morale", "pitEnterTime", "pitEnterPos", "pitEnterGap", "_lastLapSpeed", "_qualyTime", "_qS1", "_qS2", "_qS3", "_qRevealTick"];
+  const CKPT_BOOL = ["pitQueued", "wasPitOutLap", "doubleStacked", "pitBotched", "finished", "dnf", "dsq", "punctured", "warnedTire", "holdPosition"];
+  const CKPT_PHASES = ["LIGHTS", "QUALY", "RACING", "RED_FLAG"];
+  const CKPT_PACE = ["normal", "push", "save"];
+  const CKPT_ERS = ["attack", "harvest", "neutral"];
+  const CKPT_PIT = ["TRACK", "PIT_IN", "PIT_BOX", "PIT_OUT"];
+  const CKPT_QCLS = ["s-purple", "s-green", "s-yellow"];
+
+  // Copies only the finite numbers and the booleans of the listed keys (Infinity is left out)
+  function ckptPick(src, keys) {
+    const out = {};
+    keys.forEach((k) => {
+      const v = src[k];
+      if (typeof v === "number" ? Number.isFinite(v) : typeof v === "boolean") out[k] = v;
+    });
+    return out;
+  }
+
+  function raceCheckpoint() {
+    if (!champ || !raceInProgress() || mpSession.role === "guest" || champ.gpDone) return null;
+    const cars = state.cars.map((c) => {
+      const o = ckptPick(c, [...CKPT_NUM, ...CKPT_BOOL]);
+      o.id = c.id;
+      o.tire = c.tire;
+      o.nextTire = c.nextTire;
+      o.paceMode = c.paceMode;
+      o.ersMode = c.ersMode;
+      o.pitState = c.pitState;
+      o.dnfReason = c.dnfReason || "";
+      o.used = Array.from(c.usedCompounds || []);
+      ["_qCls1", "_qCls2", "_qCls3"].forEach((k) => { if (c[k]) o[k] = c[k]; });
+      if (c.isPlayer && c.plan) o.plan = c.plan;
+      return o;
+    });
+    return {
+      v: 1,
+      round: champ.roundIdx,
+      season: champ.season || 1,
+      circuitId: currentCircuit.id,
+      phase: state.phase,
+      redFlagReason: state._redFlagReason || "",
+      s: ckptPick(state, [...CKPT_STATE_NUM, ...CKPT_STATE_BOOL]),
+      fastestLap: {
+        code: state.fastestLap.code,
+        time: Number.isFinite(state.fastestLap.time) ? state.fastestLap.time : null,
+      },
+      weatherPlan: state.weatherPlan,
+      cars,
+    };
+  }
+
+  function saveRaceCheckpoint() {
+    if (champ && raceInProgress() && mpSession.role !== "guest") saveChampionshipState();
+  }
+
+  // Leaves the race behind the menu, keeping its checkpoint in the career
+  function parkRace() {
+    saveRaceCheckpoint();
+    abandonRace();
+  }
+
+  window.addEventListener("pagehide", () => saveRaceCheckpoint());
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") saveRaceCheckpoint();
+  });
+
+  function careerCalendarIds(career) {
+    return career.calendarIds || CIRCUITS.map((c) => c.id);
+  }
+
+  // Pure check: the saved race belongs to this career's current round and is usable
+  function validSavedRace(saved, career, calendarIds) {
+    const r = saved && saved.race;
+    if (!r || typeof r !== "object" || r.v !== 1) return false;
+    if (!career || r.round !== career.roundIdx || r.season !== (career.season || 1)) return false;
+    if (!Array.isArray(calendarIds) || calendarIds[career.roundIdx] !== r.circuitId) return false;
+    if (!CKPT_PHASES.includes(r.phase) || !Array.isArray(r.cars)) return false;
+    if (saved.selectedTeamId && r.cars.filter((c) => c && String(c.id).startsWith(saved.selectedTeamId + "_")).length < 2) return false;
+    const core = window.FMLobbyCore;
+    return !!(core && core.sanitizeWeatherPlan(r.weatherPlan));
+  }
+
+  // Restores the saved GP instead of starting the round again; false when there is nothing valid to resume
+  function resumeSavedRace(saved, career) {
+    if (!validSavedRace(saved, career, careerCalendarIds(career))) return false;
+    wizContinueChamp = true;
+    pendingForecast = FMLobbyCore.sanitizeWeatherPlan(saved.race.weatherPlan);
+    setCircuit(getActiveCalendarCircuits()[career.roundIdx] || CIRCUITS[0]);
+    setupModal.classList.add("hidden");
+    resultsModal.classList.add("hidden");
+    btnStandings.classList.remove("hidden");
+    if (logSessionReady) fmLog("endSession", "next_round");
+    logSessionReady = true;
+    initRace(false, saved.race);
+    return true;
+  }
+
+  function isTireKey(t) {
+    return typeof t === "string" && Object.prototype.hasOwnProperty.call(TIRES, t);
+  }
+
+  // Applies a saved checkpoint to the cars and state built by initRace; values are checked by type
+  function applyRaceCheckpoint(ckpt, cir) {
+    const core = window.FMLobbyCore;
+    Object.keys(ckpt.s || {}).forEach((k) => {
+      const v = ckpt.s[k];
+      if (CKPT_STATE_NUM.includes(k) && typeof v === "number" && Number.isFinite(v)) state[k] = v;
+      if (CKPT_STATE_BOOL.includes(k) && typeof v === "boolean") state[k] = v;
+    });
+    state._redFlagReason = core ? core.cleanText(ckpt.redFlagReason, 60) : "";
+    const fl = ckpt.fastestLap;
+    if (fl && typeof fl.code === "string" && state.cars.some((c) => c.code === fl.code)) {
+      state.fastestLap = { code: fl.code, time: Number.isFinite(fl.time) ? fl.time : Infinity };
+    }
+    const byId = new Map(state.cars.map((c) => [c.id, c]));
+    const ordered = [];
+    (ckpt.cars || []).forEach((o) => {
+      const c = o && byId.get(o.id);
+      if (!c) return;
+      ordered.push(c);
+      CKPT_NUM.forEach((k) => { if (typeof o[k] === "number" && Number.isFinite(o[k])) c[k] = o[k]; });
+      CKPT_BOOL.forEach((k) => { if (typeof o[k] === "boolean") c[k] = o[k]; });
+      if (isTireKey(o.tire)) c.tire = o.tire;
+      if (isTireKey(o.nextTire)) c.nextTire = o.nextTire;
+      if (Array.isArray(o.used)) c.usedCompounds = new Set(o.used.filter(isTireKey));
+      if (CKPT_PACE.includes(o.paceMode)) c.paceMode = o.paceMode;
+      if (CKPT_ERS.includes(o.ersMode)) c.ersMode = o.ersMode;
+      if (CKPT_PIT.includes(o.pitState)) c.pitState = o.pitState;
+      if (typeof o.dnfReason === "string" && core) c.dnfReason = core.cleanText(o.dnfReason, 60);
+      ["_qCls1", "_qCls2", "_qCls3"].forEach((k) => { if (CKPT_QCLS.includes(o[k])) c[k] = o[k]; });
+      if (c.isPlayer && o.plan && core) c.plan = core.sanitizePlans([o.plan, null], cir.totalLaps, !!(state.weatherPlan && state.weatherPlan.startsWet))[0];
+    });
+    // Cars missing from the checkpoint keep their rebuilt values and go last
+    state.cars.forEach((c) => { if (!ordered.includes(c)) ordered.push(c); });
+    state.cars = ordered;
+  }
+
   // A race left behind the menu must not keep simulating, open results or award points
   function abandonRace() {
     clearQualyTimers();
@@ -5806,7 +6148,8 @@
   }
 
   function confirmLeaveSoloRace() {
-    if (!raceInProgress() || !setupModal.classList.contains("hidden")) return true;
+    // A career race is kept in the save, so leaving it is not a loss
+    if (champ || !raceInProgress() || !setupModal.classList.contains("hidden")) return true;
     return window.confirm("Hay una carrera en curso y se perderá. ¿Continuar?");
   }
 
@@ -5826,7 +6169,7 @@
     const restore = data && data.core ? data.core : null;
     if (!restore) {
       if (!confirmLeaveSoloRace()) return;
-      abandonRace();
+      parkRace();
       openSetup(false);
     }
     lobby.prev = { gameMode, selectedTeamId, binottoSeasonLen };
@@ -5881,7 +6224,7 @@
       return;
     }
     if (!confirmLeaveSoloRace()) return;
-    abandonRace();
+    parkRace();
     openSetup(false);
     lobby.prev = { gameMode, selectedTeamId, binottoSeasonLen };
     mpSession.role = "guest";
@@ -5898,6 +6241,7 @@
   }
 
   function leaveRoom(notify = true) {
+    if (mpSession.role === "host") saveRaceCheckpoint(); // before gameMode is restored
     const core = lobby.core;
     if (core && notify) {
       try {
@@ -5987,7 +6331,11 @@
       setCircuit(c);
       lobby.core.setCircuit(c.id);
     },
-    confirmCircuit: () => { if (lobby.core) lobby.core.confirmCircuit(); },
+    confirmCircuit: () => {
+      if (!lobby.core) return;
+      if (mpSession.role === "host" && !confirmOverwriteCareer()) return;
+      lobby.core.confirmCircuit();
+    },
     back: () => { if (lobby.core) lobby.core.back(); },
     pickTeam: (id) => {
       if (!lobby.core) return;
@@ -6031,7 +6379,7 @@
           ? `${nameOf(champSaved.selectedTeamId)} · Ronda ${champSaved.champ.roundIdx + 1}/${CIRCUITS.length}`
           : null,
         binotto: binSaved
-          ? `${nameOf(binSaved.selectedTeamId)} · Temp ${binSaved.binotto.season || 1} · Ronda ${binSaved.binotto.roundIdx + 1}/${binSaved.binotto.calendarIds.length}`
+          ? `${nameOf(binSaved.selectedTeamId)} · Temp ${binSaved.binotto.season || 1} · ${binSaved.binotto.seasonOver ? "Fin de temporada: Consejo Mundial FIA" : `Ronda ${binSaved.binotto.roundIdx + 1}/${binSaved.binotto.calendarIds.length}`}`
           : null,
       };
     },
@@ -6092,6 +6440,16 @@
     }
     if (data.role !== "host") return;
 
+    if (data.gameMode === "championship" || data.gameMode === "binotto") {
+      const stored = data.gameMode === "binotto" ? loadBinottoState() : loadChampionshipState();
+      const career = stored && (stored.binotto || stored.champ);
+      if (career && validSavedRace(stored, career, careerCalendarIds(career))) {
+        try { sessionStorage.removeItem(LOBBY_SESSION_KEY); } catch (_) {}
+        window.alert("La carrera quedó guardada. Termínala en solitario y vuelve a crear la sala.");
+        return;
+      }
+    }
+
     if (["single", "championship", "binotto"].indexOf(data.gameMode) !== -1) gameMode = data.gameMode;
     if (data.champ) {
       data.champ = FMLobbyCore.sanitizeCareer(data.champ, data.gameMode === "binotto" ? "binotto" : "championship");
@@ -6123,6 +6481,7 @@
       if (binotto) binotto.active = true;
       rebuildActiveTeamsGrid();
       btnStandings.classList.remove("hidden");
+      if (resumeSeasonOver()) return; // the FIA council is shown instead of the lobby
       openSetup(true);
     } else if (lobby.core && ["strategy", "grid", "race", "results"].includes(stage)) {
       lobby.core.returnTo("strategy", { round: null, teamsLocked: false, circuitId: currentCircuit.id, gameMode, seasonLen: binottoSeasonLen, hostTeamId: selectedTeamId });
@@ -6143,7 +6502,7 @@
     }
   });
 
-  function loop(ts) {
+  function frame(ts) {
     const dt = lastTs ? Math.min(0.05, (ts - lastTs) / 1000) : 0.016;
     lastTs = ts;
     const isGuest = mpSession.role === "guest";
@@ -6242,21 +6601,41 @@
       }
     }
     fmLog("tick", fmTickView(effSpeed, isGuest));
+    if (state && state._ckptDirty) {
+      state._ckptDirty = false;
+      saveRaceCheckpoint();
+    }
+  }
+
+  // One exception must not kill the rAF loop for good
+  let lastLoopErrorLogAt = 0;
+  function reportLoopError(e) {
+    const now = Date.now();
+    if (now - lastLoopErrorLogAt < 5000) return;
+    lastLoopErrorLogAt = now;
+    fmLog("anomaly", "LOOP_ERROR", String(e && e.message), { severity: "error" });
+    console.error(e);
+  }
+
+  function loop(ts) {
+    try { frame(ts); } catch (e) { reportLoopError(e); }
     requestAnimationFrame(loop);
   }
 
   // Keep-alive tick when Host alt-tabs (browsers pause requestAnimationFrame on hidden tabs)
   setInterval(() => {
-    if (typeof document === "undefined" || !document.hidden) return;
-    if (mpSession.role !== "host" || !window.FMNet2P || !FMNet2P.getState().connected || !state) return;
-    if (state.phase === "RACING" && !state.paused && speedMult > 0) {
-      stepSimulation(0.1);
-      lastTs = 0;
-      sendStateSnap();
-      fmLog("tick", fmTickView(speedMult, false));
-    } else if (state.phase === "LIGHTS" || state.phase === "RED_FLAG") {
-      sendStateSnap();
-    }
+    try {
+      if (typeof document === "undefined" || !document.hidden) return;
+      if (mpSession.role !== "host" || !window.FMNet2P || !FMNet2P.getState().connected || !state) return;
+      if (state.phase === "RACING" && !state.paused && speedMult > 0) {
+        stepSimulation(0.1);
+        lastTs = 0;
+        sendStateSnap();
+        fmLog("tick", fmTickView(speedMult, false));
+      } else if (state.phase === "LIGHTS" || state.phase === "RED_FLAG") {
+        sendStateSnap();
+      }
+    } catch (e) { reportLoopError(e); }
   }, 100);
 
   rebuildActiveTeamsGrid();

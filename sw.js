@@ -1,4 +1,4 @@
-const CACHE_NAME = "fm26-cache-v7";
+const CACHE_NAME = "fm26-cache-v8";
 
 const CORE_ASSETS = [
   "./",
