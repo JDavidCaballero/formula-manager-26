@@ -432,6 +432,8 @@
     if (a === "pitSkill") return "Mejora de boxes";
     if (a === "strategyIQ") return "Radar de estrategia";
     if (a === "t34-buy") return "Munición de obús";
+    if (a === "chaos-lv") return "Taller de trucos";
+    if (a === "chaos-fia") return "Contacto en la FIA";
     if ((m = a.match(/^staff-([\w-]+)$/))) return "Contrata: " + staffName(m[1]);
     if ((m = a.match(/^unstaff-([\w-]+)$/))) return "Despide: " + staffName(m[1]);
     if ((m = a.match(/^sponsor-([\w-]+)$/))) return "Patrocinador: " + (sponsorOf(m[1]) ? sponsorOf(m[1]).name : m[1]);
@@ -517,6 +519,10 @@
     if (career.extras && career.extras.cannon && career.extras.cannon !== "off") {
       const ammo = nz(acc.t34Ammo, 0);
       cards.push(`<section class="mx-card"><header class="mx-card-h"><span class="mx-ico" aria-hidden="true">🪖</span><div><h3 class="mx-h3">Obuses 85 mm</h3><small>Munición ${ammo}/2</small></div></header><div class="mx-acts">${buy(ctx, "t34-buy", "Cargar obús", { primary: true })}</div></section>`);
+    }
+    if (FMRules.chaosExtras(career.extras)) {
+      const lv = nz(acc.chaosLv, 0);
+      cards.push(`<section class="mx-card"><header class="mx-card-h"><span class="mx-ico" aria-hidden="true">🃏</span><div><h3 class="mx-h3">Taller de trucos</h3><small>La barra de caos se llena 12% más rápido por nivel · Nivel ${lv}/2</small></div></header><div class="mx-acts">${buy(ctx, "chaos-lv", "Mejorar taller", { primary: true })}</div></section>`);
     }
     return `<div class="mx-cards mx-scroll">${cards.join("")}</div>`;
   }
@@ -644,7 +650,12 @@
         return `<section class="mx-card mx-offer"><header class="mx-card-h"><div><h3 class="mx-h3">${esc(kind)}</h3><small>Puede ser una estafa</small></div></header><div class="mx-acts">${buy(ctx, "market-" + o.id, "Comprar", { primary: true })}</div></section>`;
       })
       .join("");
-    return `<div class="mx-scroll mx-shady">${meter("Sospecha FIA", acc.suspicion)}<p class="mx-muted">Sube con cada trampa. A 100 la FIA investiga: multa de $5M y −15 puntos.</p><h3 class="mx-h3">Piezas grises</h3><div class="mx-cards">${grey}</div><h3 class="mx-h3">Sobornos</h3>${inspector}<h4 class="mx-h4">Soplo a un rival${acc.tipTeamId ? " (ya usado)" : ""}</h4><div class="mx-chips">${tipTeams}</div><h3 class="mx-h3">Ofertas</h3>${offers ? `<div class="mx-cards">${offers}</div>` : `<p class="mx-muted">Sin ofertas este GP.</p>`}</div>`;
+    const chaosFia = FMRules.chaosExtras(career.extras)
+      ? acc.chaosFia
+        ? `<p class="mx-muted">Contacto en la FIA activo este GP.</p>`
+        : `<div class="mx-acts">${buy(ctx, "chaos-fia", "Contacto en la FIA")}</div><p class="mx-muted">Baja 40% el riesgo de sanción por trucos en este GP.</p>`
+      : "";
+    return `<div class="mx-scroll mx-shady">${meter("Sospecha FIA", acc.suspicion)}<p class="mx-muted">Sube con cada trampa. A 100 la FIA investiga: multa de $5M y −15 puntos.</p><h3 class="mx-h3">Piezas grises</h3><div class="mx-cards">${grey}</div><h3 class="mx-h3">Sobornos</h3>${inspector}${chaosFia}<h4 class="mx-h4">Soplo a un rival${acc.tipTeamId ? " (ya usado)" : ""}</h4><div class="mx-chips">${tipTeams}</div><h3 class="mx-h3">Ofertas</h3>${offers ? `<div class="mx-cards">${offers}</div>` : `<p class="mx-muted">Sin ofertas este GP.</p>`}</div>`;
   }
 
   function rivalTab(ctx) {
@@ -792,6 +803,7 @@
         card("⚡", "ERS", "Atacar gasta batería y da velocidad; Cosechar la recarga a cambio de ritmo. Guarda carga para adelantar o defender."),
         card("💰", "Dinero y fábrica", "Cada GP das premio y patrocinio. Gasta en chasis, fiabilidad, boxes, radar y personal. Solo 1 proyecto de fábrica por GP."),
         card("🔩", "Piezas del motor", "Motor, turbo, híbrido, batería, electrónica y caja se gastan en cada GP. Gastadas quitan ritmo y se rompen más. Cámbialas o repáralas en Gestión, usa Cuidar en carrera o retira el auto si ya no hay puntos."),
+        card("🃏", "Barra de caos", "La barra de caos es de la escudería. Se llena adelantando, defendiendo bien y con buenas paradas, y más rápido si vas atrás. Está bloqueada las 3 primeras vueltas, las 2 últimas y con Safety Car. Costos: aceite 30, trucos 35-45, cañón 90. Cada uso sube el riesgo de sanción FIA. Si te apuntan tienes 2 s para Defender, Blindaje o humo."),
         card("🕶️", "Bajo la mesa", "Piezas grises, sobornos y ofertas dan ventaja pero suben la sospecha FIA. A 100 hay investigación: $5M de multa y −15 puntos."),
         card("👥", "2 jugadores", "Cada jugador tiene su presupuesto y sus compras. En la pestaña Rival/Compañero ves lo que hace el otro."),
       ].join("")}</div><section class="mx-card"><header class="mx-card-h"><span class="mx-ico" aria-hidden="true">⌨️</span><h3 class="mx-h3">Atajos</h3></header><ul class="mx-feed">${keysHtml}</ul></section><section class="mx-card"><h3 class="mx-h3">Rasgos de piloto</h3><ul class="mx-feed">${traits}</ul></section></div>`

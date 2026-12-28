@@ -796,3 +796,14 @@ html.mob #mob-toast.is-on { display: block; position: fixed; left: 50%; top: cal
 html.mob #mob-toast.is-warn { border-color: #ffb020; }
 #mob-zoom-reset { display: none; }
 html.mob #mob-zoom-reset:not(.hidden) { display: block; position: absolute; right: 8px; bottom: 8px; z-index: 30; min-width: 44px; min-height: 40px; border-radius: 8px; background: #141a27; border: 1px solid #4f6082; color: #fff; }
+
+/* Chaos bar on phones: the row sits after the pit buttons (same order as the tactics, DOM order decides), the tricks sheet opens inside its car card */
+html.mob .d-card .d-caos { order: 2; height: auto; min-height: 36px; font-size: 11px; }
+html.mob .d-caos-val { font-size: 13px; }
+html.mob .d-caos .btn-caos { height: auto; padding: 0 10px; font-size: 12px; }
+html.mob .caos-sheet.in-card { position: static; order: 2; width: auto; max-width: none; margin: 0; top: auto; right: auto; box-shadow: none; }
+html.mob .caos-sheet.in-card .cs-trick { min-height: 52px; }
+html.mob .caos-sheet.in-card .cs-name { font-size: 13px; }
+html.mob .caos-sheet-x { min-width: 44px; min-height: 44px; }
+html.mob .caos-alert { top: 8px; left: 8px; right: 56px; width: auto; transform: none; } /* keeps the camera button (mob-cam) free */
+html.mob .caos-alert-actions button { min-height: 44px; font-size: 13px; }

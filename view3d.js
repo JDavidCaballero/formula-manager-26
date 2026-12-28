@@ -3125,9 +3125,10 @@ window.FMView3D = (() => {
     if (!explosionsGroup) return;
     ensureExplosionResources();
     const isWreck = kind === "wreck";
-    const color = kind === "tyre" ? 0xbfc5cf : kind === "limp" ? 0x1a1d24 : 0x262b34;
-    const op = isWreck ? 0.68 : 0.35;
-    const life = isWreck ? 1.4 : 0.8;
+    const isScreen = kind === "screen";
+    const color = kind === "tyre" ? 0xbfc5cf : kind === "limp" ? 0x1a1d24 : isScreen ? 0xd5d9e0 : 0x262b34;
+    const op = isWreck ? 0.68 : isScreen ? 0.5 : 0.35;
+    const life = isWreck ? 1.4 : isScreen ? 1.6 : 0.8;
     const mat = new THREE.MeshBasicMaterial({
       color,
       transparent: true,
@@ -3141,7 +3142,7 @@ window.FMView3D = (() => {
       pos.y + 0.35 + Math.random() * 0.25,
       pos.z + (Math.random() - 0.5) * 0.6
     );
-    const s0 = (isWreck ? 0.28 : kind === "tyre" ? 0.22 : 0.14) + Math.random() * (isWreck ? 0.22 : 0.12);
+    const s0 = (isWreck ? 0.28 : isScreen ? 0.34 : kind === "tyre" ? 0.22 : 0.14) + Math.random() * (isWreck ? 0.22 : isScreen ? 0.16 : 0.12);
     mesh.scale.setScalar(s0);
     explosionsGroup.add(mesh);
     activeExplosions.push({
@@ -3154,7 +3155,7 @@ window.FMView3D = (() => {
       vy: 2.2 + Math.random() * 0.9,
       vz: (Math.random() - 0.5) * 1.1,
       startScale: s0,
-      endScale: s0 * (isWreck ? 3.8 : 2.2),
+      endScale: s0 * (isWreck ? 3.8 : isScreen ? 2.6 : 2.2),
       startOpacity: op,
     });
   }
@@ -3430,6 +3431,26 @@ window.FMView3D = (() => {
       }
     } else entry.limpT = 0;
 
+    // CAOS smoke screen: light puff from the rear every .06 s (same cap as the other smoke)
+    if (onTrack && c.smokeLeft > 0 && capOk) {
+      entry.scrT = (entry.scrT || 0) - dt;
+      if (entry.scrT <= 0) {
+        entry.scrT = 0.06;
+        emitRearPuff("screen", grp);
+      }
+    } else entry.scrT = 0;
+
+    // CAOS armor: one translucent blue shell per car, shown only while active
+    const armorOn = onTrack && c.armorLeft > 0 && ensureChaosFx();
+    if (armorOn && !entry.armorMesh) {
+      entry.armorMesh = new THREE.Mesh(fxArmorGeo, fxArmorMat);
+      entry.armorMesh.userData.sharedGeo = true;
+      entry.armorMesh.position.set(0, 0.9, 0);
+      entry.armorMesh.scale.set(3.4, 2.0, 2.2);
+      grp.add(entry.armorMesh);
+    }
+    if (entry.armorMesh) entry.armorMesh.visible = armorOn;
+
     // DRS sparks: rare, dry only, near the camera only
     if (onTrack && c.drsActive && !isWet && capOk && Math.random() < dt * 0.7 && camera.position.distanceTo(grp.position) < 90) {
       emitSparks(grp.position, fwd);
@@ -3476,6 +3497,138 @@ window.FMView3D = (() => {
     const tex = new THREE.CanvasTexture(c);
     tex.anisotropy = maxAniso;
     return tex;
+  }
+
+  // CAOS FX: cloud is one fixed group in the scene; armor/aim meshes are children of the car group.
+  // Shared geometry and materials, flagged so disposeObject3D never frees them. Nothing is created per frame.
+  const FX_RAIN_N = 200;
+  let fxArmorGeo = null;
+  let fxArmorMat = null;
+  let fxRingGeo = null;
+  let fxAimMat = null;
+  let fxCloudGroup = null;
+  let fxCloudKey = "";
+  const fxCloudPuffs = [];
+  let fxRainGeo = null;
+  let fxRainPos = null;
+  let fxRainBase = null; // per drop: x, y(ground), z, phase
+  const _fxInvQ = new THREE.Quaternion();
+  const _fxProbe = new THREE.Object3D();
+
+  function ensureChaosFx() {
+    if (fxCloudGroup) return true;
+    if (!scene) return false;
+    fxArmorGeo = new THREE.SphereGeometry(1, 14, 10);
+    fxArmorMat = new THREE.MeshBasicMaterial({ color: 0x4aa3ff, transparent: true, opacity: 0.22, depthWrite: false });
+    fxArmorMat.userData.sharedMat = true;
+    fxRingGeo = new THREE.RingGeometry(0.85, 1.0, 24);
+    fxAimMat = new THREE.MeshBasicMaterial({ color: 0xff2a2a, transparent: true, opacity: 0.95, depthWrite: false, side: THREE.DoubleSide });
+    fxAimMat.userData.sharedMat = true;
+
+    fxCloudGroup = new THREE.Group();
+    fxCloudGroup.visible = false;
+    scene.add(fxCloudGroup);
+    const puffGeo = new THREE.SphereGeometry(1, 12, 8);
+    const puffMat = new THREE.MeshBasicMaterial({ color: 0x8a93a3, transparent: true, opacity: 0.6, depthWrite: false });
+    puffMat.userData.sharedMat = true;
+    for (let i = 0; i < 8; i++) {
+      const m = new THREE.Mesh(puffGeo, puffMat);
+      m.userData.sharedGeo = true;
+      fxCloudGroup.add(m);
+      fxCloudPuffs.push(m);
+    }
+
+    fxRainPos = new Float32Array(FX_RAIN_N * 6);
+    fxRainBase = new Float32Array(FX_RAIN_N * 4);
+    const attr = new THREE.BufferAttribute(fxRainPos, 3);
+    attr.setUsage(THREE.DynamicDrawUsage);
+    fxRainGeo = new THREE.BufferGeometry();
+    fxRainGeo.setAttribute("position", attr);
+    const rainMat = new THREE.LineBasicMaterial({ color: 0xa9cfff, transparent: true, opacity: 0.55, depthWrite: false });
+    rainMat.userData.sharedMat = true;
+    const rain = new THREE.LineSegments(fxRainGeo, rainMat);
+    rain.userData.sharedGeo = true;
+    rain.frustumCulled = false;
+    fxCloudGroup.add(rain);
+    return true;
+  }
+
+  // Puffs and drops are placed on the sector sec (0..2) of the lap, 14 units above the road
+  function setCloudSector(sec, circuitId) {
+    fxCloudKey = `${circuitId}|${sec}`;
+    const halfL = ROAD_HALF_WIDTH - 1;
+    const u0 = sec / 3;
+    for (let i = 0; i < fxCloudPuffs.length; i++) {
+      const m = fxCloudPuffs[i];
+      const u = ((u0 + (i + 0.5) / fxCloudPuffs.length / 3) % 1 + 1) % 1;
+      const lat = (((i * 5) % 8) - 3.5) / 3.5 * halfL * 0.8;
+      placeOnTrack3D(m, trackFrameCache, u, lat, true);
+      m.position.y += 14;
+      m.scale.set(9 + (i % 3) * 2, 2.6, 8);
+    }
+    for (let i = 0; i < FX_RAIN_N; i++) {
+      const u = ((u0 + ((i * 0.618) % 1) / 3) % 1 + 1) % 1;
+      const lat = (((i * 0.382) % 1) * 2 - 1) * halfL * 0.85;
+      placeOnTrack3D(_fxProbe, trackFrameCache, u, lat, true);
+      fxRainBase[i * 4] = _fxProbe.position.x;
+      fxRainBase[i * 4 + 1] = _fxProbe.position.y;
+      fxRainBase[i * 4 + 2] = _fxProbe.position.z;
+      fxRainBase[i * 4 + 3] = (i * 0.37) % 1;
+    }
+  }
+
+  // Aim reticle (child of the target's car group, billboarded) and the cloud with falling rain
+  function updateChaosFx(state, circuit, nowSec) {
+    const chaos = state && state.chaos ? state.chaos : null;
+    const aims = chaos && Array.isArray(chaos.aims) ? chaos.aims : null;
+    carMeshes.forEach((entry, id) => {
+      let aimed = false;
+      if (aims) {
+        for (let i = 0; i < aims.length; i++) {
+          if (aims[i] && aims[i].to === id) { aimed = true; break; }
+        }
+      }
+      if (!aimed) {
+        if (entry.aimMesh) entry.aimMesh.visible = false;
+        return;
+      }
+      if (!entry.aimMesh && ensureChaosFx()) {
+        entry.aimMesh = new THREE.Mesh(fxRingGeo, fxAimMat);
+        entry.aimMesh.userData.sharedGeo = true;
+        entry.aimMesh.position.set(0, 4.2, 0);
+        entry.aimMesh.scale.setScalar(1.6);
+        entry.group.add(entry.aimMesh);
+      }
+      if (!entry.aimMesh) return;
+      entry.aimMesh.visible = true;
+      _fxInvQ.copy(entry.group.quaternion).invert();
+      entry.aimMesh.quaternion.copy(_fxInvQ).multiply(camera.quaternion);
+    });
+
+    const cloud = chaos ? chaos.cloud : null;
+    if (!cloud || !trackFrameCache || !ensureChaosFx()) {
+      if (fxCloudGroup) fxCloudGroup.visible = false;
+      return;
+    }
+    fxCloudGroup.visible = true;
+    if (fxCloudKey !== `${circuit.id}|${cloud.sec}`) setCloudSector(cloud.sec, circuit.id);
+
+    const p = fxRainPos;
+    for (let i = 0; i < FX_RAIN_N; i++) {
+      const b = i * 4;
+      const x = fxRainBase[b];
+      const z = fxRainBase[b + 2];
+      const f = (nowSec * 1.8 + fxRainBase[b + 3]) % 1;
+      const top = fxRainBase[b + 1] + 0.4 + (1 - f) * 13.6;
+      const k = i * 6;
+      p[k] = x;
+      p[k + 1] = top;
+      p[k + 2] = z;
+      p[k + 3] = x;
+      p[k + 4] = top - 0.9;
+      p[k + 5] = z;
+    }
+    fxRainGeo.attributes.position.needsUpdate = true;
   }
 
   // Oil pool: own group in the scene, so clearGroup on cars/track never touches it
@@ -3842,6 +3995,7 @@ window.FMView3D = (() => {
     }
 
     updateOilSlicks(state ? state.oilSpots : null, circuit.id);
+    updateChaosFx(state, circuit, nowSec);
 
     if (skyMesh) skyMesh.position.copy(camera.position);
     updateExplosions(dt);
@@ -3853,6 +4007,8 @@ window.FMView3D = (() => {
     carMeshes.clear();
     clearExplosions();
     hideOilSlicks();
+    if (fxCloudGroup) fxCloudGroup.visible = false;
+    fxCloudKey = "";
     if (scMesh) scMesh.visible = false;
     _visualLatOff.clear();
     _onTrackVisual.length = 0;

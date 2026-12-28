@@ -751,6 +751,29 @@
     noiseHit({ type: "bandpass", f0: 1100, f1: 800, q: 9, dur: 0.55, gain: 0.12, attack: 0.03 });
   }
 
+  // CAOS trick sounds: short and quiet, reusing the shared noise/thump helpers
+  function playAim() {
+    if (muted) return;
+    noiseHit({ type: "bandpass", f0: 2600, q: 5, dur: 0.05, gain: 0.08, attack: 0.002 });
+    noiseHit({ type: "bandpass", f0: 2600, q: 5, dur: 0.05, gain: 0.08, attack: 0.002, delay: 0.12 });
+  }
+
+  function playSmoke() {
+    if (muted) return;
+    noiseHit({ type: "highpass", f0: 3000, q: 0.6, dur: 0.6, gain: 0.07, attack: 0.15 });
+  }
+
+  function playArmor() {
+    if (muted) return;
+    noiseHit({ type: "bandpass", f0: 3400, q: 6, dur: 0.03, gain: 0.14, attack: 0.001 });
+    thump(260, 150, 0.08, 0.12, 0.002);
+  }
+
+  function playTrick() {
+    if (muted) return;
+    thump(140, 70, 0.1, 0.16, 0);
+  }
+
   function triggerBackfire(delaySec = 0) {
     if (muted) return;
     noiseHit({ type: "bandpass", f0: 420 + Math.random() * 360, q: 1.8, dur: 0.065, gain: 0.085, attack: 0.005, delay: delaySec || 0 });
@@ -1008,6 +1031,10 @@
     playVictory,
     playWheelGun,
     playSkid,
+    playAim,
+    playSmoke,
+    playArmor,
+    playTrick,
     setVolume,
     getVolume,
     setEngineVolume,

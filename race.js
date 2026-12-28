@@ -4,7 +4,7 @@
 
   const ID_RE = /^[A-Za-z0-9_\-]{1,40}$/;
   const TIRE_KEYS = ["S", "M", "H", "I", "W"];
-  const KINDS = ["box", "engine", "limits", "swap", "retire"];
+  const KINDS = ["box", "engine", "limits", "swap", "retire", "pirate"];
   const PART_NAME = ["Motor", "Turbo", "Híbrido", "Batería", "Electrónica", "Caja"];
   const PU_MODES = ["save", "std", "max"];
   const WHYS = ["plan", "undercut", "sc", "vsc", "rainSoon", "rainNow", "dry", "worn"];
@@ -144,6 +144,15 @@
     }
     const title = `${d.kind === "box" ? "Box" : d.kind === "engine" ? "Motor caliente" : d.kind === "limits" ? "Límites de pista" : "Orden de equipo"} · ${name}`;
     const tireName = TIRE_NAME[d.tire] || d.tire;
+    if (d.kind === "pirate") {
+      // No "Saldrías P…" tail on purpose: its absence is the hint that the call is fake.
+      return {
+        title: `Box · ${name}`,
+        text: `¡Box, box, box! Entra esta vuelta. Ponemos ${tireName}.`,
+        a: `Box: ${tireName}`,
+        b: "Seguir fuera",
+      };
+    }
     const tail = ` Saldrías P${d.pos} (-${d.loss} s).`;
     if (d.kind === "box") {
       const why = (WHY_TEXT[d.why] || "").replace("{other}", d.other || "el rival");
@@ -245,6 +254,8 @@
     { keys: "A S D", text: "Ritmo piloto 2: ahorrar, normal, empujar" },
     { keys: "R / F", text: "Boxes piloto 1 / 2" },
     { keys: "T / G", text: "Defender piloto 1 / 2" },
+    { keys: "C / V", text: "Trucos piloto 1 / 2" },
+    { keys: "B", text: "Blindaje cuando te apuntan" },
     { keys: "P", text: "Paradas y radar" },
     { keys: "Esc", text: "Menú" },
   ];

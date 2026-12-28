@@ -16,7 +16,7 @@
   const MAX_LAP_LOOSE = 200;
   const BANNED_KEYS = new Set(["__proto__", "constructor", "prototype"]);
   const GAME_MODES = ["single", "career"];
-  const PV = 4; // protocol version: snapshots and guest messages with another pv are ignored
+  const PV = 5; // protocol version: snapshots and guest messages with another pv are ignored
   const REJECT_REASONS = ["team_taken", "bad_team"];
   const PHASES = ["LIGHTS", "QUALY", "RACING", "RED_FLAG", "FINISHED", "ABANDONED"];
   const PIT_STATES = ["TRACK", "PIT_IN", "PIT_BOX", "PIT_OUT", "PIT", "BOX"];
@@ -40,6 +40,13 @@
 
   // race.js (FMRace): same lookup as rules(), null when it is not loaded.
   const race = () => (typeof window !== "undefined" && window.FMRace) || (typeof FMRace !== "undefined" ? FMRace : null) || (typeof require === "function" ? require("./race.js") : null);
+
+  // caos.js (FMCaos): same lookup as race(), null when it is not loaded.
+  const caos = () => (typeof window !== "undefined" && window.FMCaos) || (typeof FMCaos !== "undefined" ? FMCaos : null) || (typeof require === "function" ? require("./caos.js") : null);
+  function sanitizeChaosNet(c) {
+    const C = caos();
+    return C && typeof C.sanitizeNet === "function" ? C.sanitizeNet(c) : null;
+  }
 
   function sanitizeDecisionField(d) {
     const R = race();
@@ -524,6 +531,7 @@
             int(t[23], 0, 3, 0), // 0 none, 1 easing, 2 limp, 3 slipping
             num(t[24], 0, 3600, 0), // fiaTimePenalty
             int(t[25], -1, 1, 0), // ersFlow
+            int(t[26], 0, 63, 0), // chaos trick bits: 1 smoke, 2 armor, 4 magnet, 8 sabotage, 16 radio cooldown, 32 slick
           ]
         : []),
     ];
@@ -541,6 +549,7 @@
     put(m, "scTimer", num(m.scTimer, 0, 3600, undefined));
     put(m, "guestT34Ammo", int(m.guestT34Ammo, 0, 99, undefined));
     if (m.gdec !== undefined) m.gdec = sanitizeDecisionField(m.gdec);
+    if (m.ch !== undefined) m.ch = sanitizeChaosNet(m.ch);
     if (m.pu !== undefined) m.pu = (Array.isArray(m.pu) ? m.pu : [])
       .filter((p) => Array.isArray(p) && isId(p[0]))
       .slice(0, 4)

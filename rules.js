@@ -33,11 +33,13 @@
   const PRESETS = [
     { id: "casual", icon: "🏁", name: "Casual", desc: "Correr y sumar puntos, sin papeleo.", mgmt: false, shady: false, extras: {}, len: 5 },
     { id: "manager", icon: "🏭", name: "Manager", desc: "Presupuesto, fábrica, ingenieros y una meta por temporada.", mgmt: true, shady: false, extras: { qualy: true }, len: 12 },
-    { id: "binotto", icon: "👓", name: "Mattia Binotto", desc: "Todo lo de Manager, más piezas grises, sobornos y cañón.", mgmt: true, shady: true, extras: { qualy: true, cannon: "normal" }, len: 12 },
+    { id: "binotto", icon: "👓", name: "Mattia Binotto", desc: "Todo lo de Manager, más piezas grises, sobornos, cañón y trucos.", mgmt: true, shady: true, extras: { qualy: true, cannon: "normal", tricks: true }, len: 12 },
   ];
 
   const EXTRAS = [
-    { id: "cannon", icon: "🪖", name: "Cañón T-34", desc: "Dispara al auto de adelante a menos de 1.2 s. La FIA puede sancionarte.", options: ["off", "normal", "total"] },
+    { id: "cannon", icon: "🪖", name: "Cañón T-34", desc: "Cuesta casi toda la barra de caos. El rival tiene 2 s para reaccionar y la FIA puede sancionarte.", options: ["off", "normal", "total"] },
+    { id: "tricks", icon: "🃏", name: "Trucos sucios", desc: "Humo, blindaje, imán, radio pirata, sabotaje y nube. Se pagan con la barra de caos." },
+    { id: "oil", icon: "🛢️", name: "Mancha de aceite", desc: "Se paga con la barra de caos. Quien pise la mancha puede patinar, tú también." },
     { id: "reverseTop8", icon: "🔄", name: "Parrilla invertida", desc: "Los 8 primeros invierten su parrilla tras la Q3." },
     { id: "noDRS", icon: "🚫", name: "Sin DRS", desc: "Adelantar cuesta más." },
     { id: "twoStopsDry", icon: "🔧", name: "2 paradas obligatorias", desc: "En seco hay que parar al menos dos veces." },
@@ -45,7 +47,6 @@
     { id: "crazyRain", icon: "🌧️", name: "Lluvia loca", desc: "Lloverá seguro, pero nadie sabe cuándo." },
     { id: "equalCars", icon: "⚖️", name: "Autos iguales", desc: "Todos los equipos tienen el mismo coche base." },
     { id: "mechChaos", icon: "💥", name: "Caos mecánico", desc: "Las averías son cuatro veces más frecuentes." },
-    { id: "oil", icon: "🛢️", name: "Mancha de aceite", desc: "Una por equipo y carrera: los que pasen por ella pueden patinar, tú también." },
     { id: "doubleFinale", icon: "✨", name: "Final con puntos dobles", desc: "El último GP puntúa doble.", careerOnly: true },
   ];
 
@@ -87,6 +88,12 @@
     if (mgmt) extras.equalCars = false;
     const len = SEASON_LENS.includes(src.len) ? src.len : 12;
     return { preset, mgmt, shady, extras, len };
+  }
+
+  // Same test as FMCaos.on (caos.js is not imported here).
+  function chaosExtras(extras) {
+    if (!isObj(extras)) return false;
+    return !!((extras.cannon && extras.cannon !== "off") || extras.oil === true || extras.tricks === true);
   }
 
   const lenScale = (len) => (len <= 5 ? 1.35 : len <= 15 ? 1 : 0.7);
@@ -203,6 +210,8 @@
       tipTeamId: null,
       intel: false,
       softWear: false,
+      chaosLv: 0,
+      chaosFia: false,
       offers: [],
       strikes: 0,
       goalPos: goalFor(career, team.id),
@@ -230,7 +239,8 @@
     host.pending = host.pending.concat(guest.pending);
     host.carDone = host.carDone || guest.carDone;
     host.suspicion = Math.max(host.suspicion, guest.suspicion);
-    for (const k of ["inspector", "tipped", "intel", "softWear"]) host[k] = host[k] || guest[k];
+    for (const k of ["inspector", "tipped", "intel", "softWear", "chaosFia"]) host[k] = host[k] || guest[k];
+    host.chaosLv = Math.max(host.chaosLv || 0, guest.chaosLv || 0);
     host.tipTeamId = host.tipTeamId || guest.tipTeamId;
     for (const k of ["tech", "strat", "pit"]) host.staff[k] = Math.max(host.staff[k], guest.staff[k]);
   }
@@ -251,6 +261,8 @@
     g.carBonus = [0, b1];
     g.carDone = host.carDone;
     g.staff = { tech: 0, strat: 0, pit: 0 };
+    g.chaosLv = 0;
+    g.chaosFia = false;
     host.pending = host.pending.filter((p) => p.cars.includes(0)).map((p) => ({ cars: [0], bonus: p.bonus }));
     g.pending = g.pending.filter((p) => p.cars.includes(1)).map((p) => ({ cars: [1], bonus: p.bonus }));
     return g;
@@ -575,6 +587,8 @@
     if ((m = /^sponsor-([A-Za-z0-9_\-]+)$/.exec(act))) return { t: "sponsor", id: m[1] };
     if ((m = /^grey-(add|rm)-([A-Za-z0-9_\-]+)$/.exec(act))) return { t: "grey", add: m[1] === "add", id: m[2] };
     if (act === "bribe-inspector") return { t: "inspector" };
+    if (act === "chaos-lv") return { t: "chaosLv" };
+    if (act === "chaos-fia") return { t: "chaosFia" };
     if ((m = /^bribe-tip-([A-Za-z0-9_\-]+)$/.exec(act))) return { t: "tip", id: m[1] };
     if ((m = /^bribe-(yes|no)-([0-2])$/.exec(act))) return { t: "council", yes: m[1] === "yes", i: Number(m[2]) };
     if ((m = /^market-([A-Za-z0-9_\-]+)$/.exec(act))) return { t: "market", id: m[1] };
@@ -604,7 +618,7 @@
     if (!p || (who !== "host" && who !== "guest")) return out("unknown", 0);
     const acc = career && career.mgmt && career.accounts ? career.accounts[who] : null;
     if (!acc) return out("not_allowed", 0);
-    const shadyOnly = p.t === "grey" || p.t === "inspector" || p.t === "tip" || p.t === "council" || p.t === "market";
+    const shadyOnly = p.t === "grey" || p.t === "inspector" || p.t === "tip" || p.t === "council" || p.t === "market" || p.t === "chaosFia";
     if (shadyOnly && !career.shady) return out("not_allowed", 0);
     const dev = career.teamsDev[acc.teamId];
     const tech = 1 - 0.08 * acc.staff.tech;
@@ -657,6 +671,15 @@
       }
       if (!acc.greyParts.includes(p.id)) return out("not_allowed", 0);
       return fin(null, 0);
+    }
+    if (p.t === "chaosLv") {
+      if (!chaosExtras(career.extras)) return out("not_allowed", 0);
+      const L = acc.chaosLv || 0;
+      return fin(L >= 2 ? "maxed" : null, 1.6 * (L + 1));
+    }
+    if (p.t === "chaosFia") {
+      if (!chaosExtras(career.extras)) return out("not_allowed", 0);
+      return fin(acc.chaosFia ? "already" : null, 1.2);
     }
     if (p.t === "inspector") return fin(acc.inspector ? "already" : null, 1.5);
     if (p.t === "tip") {
@@ -758,6 +781,13 @@
         } else {
           acc.greyParts = acc.greyParts.filter((g) => g !== p.id);
         }
+        break;
+      case "chaosLv":
+        acc.chaosLv = (acc.chaosLv || 0) + 1;
+        break;
+      case "chaosFia":
+        acc.chaosFia = true;
+        acc.suspicion += 8;
         break;
       case "inspector":
         acc.inspector = true;
@@ -933,7 +963,7 @@
 
     const delivered = deliver(acc);
 
-    const clean = acc.greyParts.length === 0 && !acc.inspector && !acc.tipTeamId;
+    const clean = acc.greyParts.length === 0 && !acc.inspector && !acc.tipTeamId && !acc.chaosFia;
     const before = acc.suspicion;
     const fitted = acc.greyParts.length;
     acc.suspicion = clamp(before + (fitted ? 8 * fitted : clean ? -10 : -3), 0, 100);
@@ -947,6 +977,7 @@
 
     const ins = inspection || { kind: "none", amountM: 0, partId: null };
     acc.inspector = false;
+    acc.chaosFia = false;
     acc.tipped = false;
     acc.tipTeamId = null;
     acc.intel = false;
@@ -1107,6 +1138,7 @@
       a.softWear = false;
       a.intel = false;
       a.inspector = false;
+      a.chaosFia = false;
       a.tipped = false;
       a.tipTeamId = null;
     }
@@ -1211,6 +1243,8 @@
       tipTeamId,
       intel: a.intel === true,
       softWear: a.softWear === true,
+      chaosLv: Math.round(num(a.chaosLv, 0, 2, 0)),
+      chaosFia: a.chaosFia === true,
       offers,
       strikes: Math.round(num(a.strikes, 0, 9, 0)),
       goalPos: Math.round(num(a.goalPos, 1, 30, 1)),
@@ -1466,6 +1500,7 @@
     lenScale,
     sanitizeExtras,
     sanitizeConfig,
+    chaosExtras,
     newCareer,
     newAccount,
     availableSponsors,

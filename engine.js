@@ -104,6 +104,7 @@
   const WET_LIGHT = 0.25;
   const WET_HEAVY = 0.58;
   const RK = FMRace.K; // race tuning (race.js)
+  const CH = FMCaos.K; // chaos bar tuning (caos.js)
   // Old saves: converted once into a career slot, never written nor deleted
   const CHAMP_STORAGE_KEY = "fm26_championship_v1";
   const BINOTTO_STORAGE_KEY = "fm26_binotto_v1";
@@ -2782,24 +2783,13 @@
   }
 
   function executeT34Order(c) {
-    if (!state || state.phase !== "RACING" || state.safetyCar || state.vsc || cannonMode() === "off") return rejectCmd(c, "t34", "t34_unavailable");
-    if (c.dnf || c.finished || c.pitState !== "TRACK") return rejectCmd(c, "t34", "car_unavailable");
-    if (ammoOf(sideOfCar(c)) <= 0) return rejectCmd(c, "t34", "no_ammo");
-    const order = getSortedCars();
-    const idx = order.indexOf(c);
-    const target = idx > 0 ? order[idx - 1] : null;
-    if (!target || target.dnf || target.finished || target.pitState !== "TRACK") return rejectCmd(c, "t34", "no_target");
-    const gapSec = (target.progress - c.progress) * currentCircuit.baseLapSec;
-    if (gapSec > 0 && gapSec <= 1.25) {
-      fireT34Cannon(c, target);
-    } else {
-      rejectCmd(c, "t34", "out_of_range");
-    }
+    chaosAim(c);
   }
 
   function executeBoxOrder(c, forcedVal = null) {
     if (!state || c.dnf || c.finished || c.pitState !== "TRACK") return;
     c.pitQueued = typeof forcedVal === "boolean" ? forcedVal : !c.pitQueued;
+    if (!c.pitQueued) c.pirated = false;
     const boxBtn = document.getElementById(`box-${c.id}`);
     if (boxBtn) {
       boxBtn.classList.toggle("queued", c.pitQueued);
@@ -2828,6 +2818,8 @@
       executeT34Order(car);
     } else if (cmd === "rfTire" && Object.prototype.hasOwnProperty.call(TIRES, val) && state.phase === "RED_FLAG" && car.isRemoteHuman) {
       car._rfTire = val;
+    } else if (cmd === "trick" && FMCaos.TRICKS.some((t) => t.id === val)) {
+      chaosUse(car, val);
     } else if (cmd === "defend") {
       executeDefend(car);
     } else if (cmd === "oil") {
@@ -2877,13 +2869,175 @@
     }).join("");
     return `<div class="d-pu" id="pu-${c.id}">${cells}<button class="btn-tac btn-map" id="map-${c.id}" data-mode="${c.pu.mode}" title="Cuidar: pierde 0,4 s por vuelta y gasta 40% menos. Máximo: gana 0,3 s y gasta 50% más.">${mapLabel(c.pu.mode)}</button></div>`;
   }
+  // ----- Chaos UI: card row, tricks sheet and aim alert (rules live in caos.js and PHASE 4) -----
+  const CAOS_REASON = {
+    rule_off: "Regla apagada", car_unavailable: "Ahora no se puede", early: `Se abre en la vuelta ${CH.LOCK_START + 1}`,
+    late: `Cerrado las ${CH.LOCK_END} últimas vueltas`, neutral: "Cerrado con Safety Car", no_bar: "Falta barra",
+    no_ammo: "Sin obús", no_target: "Nadie a tiro", smoke: "Hay humo delante", active: "Ya está activo", busy: "Espera",
+    no_car: "No disponible", no_kind: "No disponible", paused: "En pausa", stopped: "Carrera detenida",
+  };
+  const CAOS_TRICK_TAGS = { smoke: "HUMO", armor: "BLIND", magnet: "IMÁN" };
+  let caosSheetCarId = null;
+  let caosAlertKey = "";
+  const caosSheetEl = document.getElementById("caos-sheet");
+  const caosAlertEl = document.getElementById("caos-alert");
+  const caosSheetGrid = document.getElementById("caos-sheet-grid");
+  const caosSheetRefs = [];
+  // Shot on a local car that lands first
+  const myAim = () => (state && state.chaos ? state.chaos.aims : []).reduce((best, x) => {
+    const t = carById(x.to);
+    return t && t.isPlayer && (!best || x.left < best.left) ? x : best;
+  }, null);
+  const caosAlertCar = () => {
+    const a = myAim();
+    return a ? carById(a.to) : null;
+  };
+  const isMobHtml = () => document.documentElement.classList.contains("mob");
+  // The sheet lives in .track-panel on desktop and inside the car card on phones
+  function placeCaosSheet() {
+    if (!caosSheetEl) return;
+    const card = caosSheetCarId && isMobHtml() ? document.getElementById(`tac-${caosSheetCarId}`) : null;
+    if (card) {
+      caosSheetEl.classList.add("in-card");
+      if (caosSheetEl.previousElementSibling !== card) card.after(caosSheetEl);
+    } else {
+      caosSheetEl.classList.remove("in-card");
+      const home = document.querySelector(".track-panel");
+      if (home && caosSheetEl.parentElement !== home) home.appendChild(caosSheetEl);
+    }
+  }
+  function caosTrick(c, id) {
+    logCmd(c, "trick", id, mpSession.role === "guest" ? "guest_local" : "local");
+    if (mpSession.role === "guest") sendGuestPlayerCmd(c, "trick", id);
+    else chaosUse(c, id);
+  }
+  function closeCaosSheet() {
+    caosSheetCarId = null;
+    if (caosSheetEl) caosSheetEl.classList.add("hidden");
+    placeCaosSheet();
+  }
+  function openCaosSheet(c) {
+    if (!caosSheetEl || !caosSheetGrid) return;
+    caosSheetCarId = c.id;
+    caosSheetGrid.innerHTML = "";
+    caosSheetRefs.length = 0;
+    FMCaos.TRICKS.forEach((t) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "cs-trick";
+      btn.dataset.trick = t.id;
+      btn.innerHTML = `<span class="cs-top"><span class="cs-ic">${t.icon}</span><span class="cs-name">${t.name}</span><span class="cs-cost">${FMCaos.COST[t.id]}</span></span><span class="cs-line"></span>`;
+      btn.onclick = () => {
+        const car = carById(caosSheetCarId);
+        if (!car || btn.disabled) return;
+        caosTrick(car, t.id);
+        closeCaosSheet();
+      };
+      caosSheetGrid.appendChild(btn);
+      caosSheetRefs.push({ t, btn, line: btn.querySelector(".cs-line") });
+    });
+    caosSheetEl.classList.remove("hidden");
+    placeCaosSheet();
+    renderCaosSheet();
+    if (isMobHtml()) caosSheetEl.scrollIntoView({ block: "nearest" });
+  }
+  // Refreshes texts and disabled state only; the buttons are built once per open
+  function renderCaosSheet() {
+    if (caosSheetCarId === null || !caosSheetEl) return;
+    const c = carById(caosSheetCarId);
+    if (!c || !c.isPlayer || !state || state.phase !== "RACING" || c.dnf || c.finished || c.pitState !== "TRACK" || !ruleOn("tricks")) {
+      closeCaosSheet();
+      return;
+    }
+    placeCaosSheet(); // follows a change between phone and desktop layout
+    const title = document.getElementById("caos-sheet-title");
+    if (title) title.textContent = `Trucos · ${c.code}`;
+    const uses = state.chaos.uses[c.teamId] || 0;
+    const friend = chaosFriend(c.teamId);
+    const risks = [];
+    caosSheetRefs.forEach(({ t, btn, line }) => {
+      const why = chaosBlock(c, t.id);
+      const target = why === null && (t.id === "radio" || t.id === "sabotage") ? chaosRival(c, t.id) : null;
+      if (btn.disabled !== (why !== null)) btn.disabled = why !== null;
+      const text = why !== null ? (CAOS_REASON[why] || "No disponible") : target ? `→ ${target.code}` : t.desc;
+      if (line.textContent !== text) line.textContent = text;
+      btn.classList.toggle("is-off", why !== null);
+      const r = FMCaos.fiaRisk(t.id, uses, friend);
+      if (r > 0) risks.push(r);
+    });
+    const foot = document.getElementById("caos-sheet-foot");
+    if (foot) {
+      const txt = risks.length
+        ? `Riesgo FIA ahora: ${Math.round(Math.min(...risks) * 100)}%–${Math.round(Math.max(...risks) * 100)}%`
+        : "Riesgo FIA ahora: 0%";
+      if (foot.textContent !== txt) foot.textContent = txt;
+    }
+  }
+  document.getElementById("caos-sheet-close").onclick = () => closeCaosSheet();
+  document.getElementById("caos-alert-def").onclick = () => {
+    const t = caosAlertCar();
+    const b = t ? document.getElementById(`def-${t.id}`) : null;
+    if (b && !b.disabled) b.click();
+  };
+  ["caos-alert-armor", "caos-alert-smoke"].forEach((id) => {
+    const kind = id === "caos-alert-armor" ? "armor" : "smoke";
+    document.getElementById(id).onclick = () => {
+      const t = caosAlertCar();
+      if (t && !document.getElementById(id).disabled) caosTrick(t, kind);
+    };
+  });
+  // Aim alert: shown while one of the local cars is being aimed at (the T-34 hits in AIM_SEC)
+  function renderChaosAlert() {
+    if (!caosAlertEl || !state || !state.chaos) return;
+    const ch = state.chaos;
+    const aim = myAim();
+    const stale = mpSession.role === "guest" &&
+      (!(window.FMNet2P && FMNet2P.getState().connected) || performance.now() - (state._snapAt || 0) > 3000);
+    if (!aim || stale || state.phase !== "RACING") {
+      if (!caosAlertEl.classList.contains("hidden")) caosAlertEl.classList.add("hidden");
+      caosAlertKey = "";
+      return;
+    }
+    const t = carById(aim.to);
+    const f = carById(aim.from);
+    const key = `${aim.from}>${aim.to}`;
+    const left = Math.max(0, Math.min(CH.AIM_SEC, aim.left));
+    caosAlertEl.classList.remove("hidden");
+    if (key !== caosAlertKey) {
+      caosAlertKey = key;
+      if (window.FMAudio && typeof FMAudio.playAim === "function") FMAudio.playAim();
+    }
+    const line = document.getElementById("caos-alert-line");
+    const txt = `${f ? f.code : "?"} → ${t.code} · ${left.toFixed(1)} s`;
+    if (line && line.textContent !== txt) line.textContent = txt;
+    const fill = document.getElementById("caos-alert-fill");
+    if (fill) fill.style.width = `${(left / CH.AIM_SEC) * 100}%`;
+
+    const defEl = document.getElementById("caos-alert-def");
+    const defBtn = document.getElementById(`def-${t.id}`);
+    if (defEl) defEl.disabled = !defBtn || defBtn.disabled;
+    const tricksOn = ruleOn("tricks");
+    [["caos-alert-armor", "armor", "Blindaje", t.armorLeft > 0], ["caos-alert-smoke", "smoke", "Humo", t.smokeLeft > 0]].forEach(([id, kind, label, active]) => {
+      const b = document.getElementById(id);
+      if (!b) return;
+      b.classList.toggle("hidden", !tricksOn);
+      const why = tricksOn ? chaosBlock(t, kind) : "rule_off";
+      const txt = active ? `✓ ${label}` : `${label} · ${FMCaos.COST[kind]}`;
+      if (b.textContent !== txt) b.textContent = txt;
+      b.disabled = why !== null;
+      b.title = why !== null ? (CAOS_REASON[why] || "No disponible") : "";
+    });
+  }
   function buildDriverCards() {
+    closeCaosSheet(); // gives the sheet node back to .track-panel before innerHTML wipes the cards
     elDriverCards.innerHTML = "";
     const career = viewCareer();
     const showMorale = !!(career && career.mgmt);
     driverCars().forEach((c) => {
       const showT34 = cannonMode() !== "off";
       const showOil = ruleOn("oil");
+      const chOn = chaosOn();
+      const showTricks = chOn && ruleOn("tricks");
       const mVal = Math.round(c.morale ?? 82);
       const mEmoji = mVal >= 70 ? "😊" : mVal >= 40 ? "😐" : "😡";
       const mCls = mVal >= 70 ? "high" : mVal >= 40 ? "mid" : "low";
@@ -2932,6 +3086,13 @@
           </div>
           </div>
         </div>
+        ${chOn ? `<div class="d-caos" id="caos-row-${c.id}" title="Barra de caos de la escudería: se llena al adelantar, defender y parar bien">
+          <span class="d-caos-lab">⚡ Caos</span>
+          <div class="bar-track"><div class="bar-fill" id="caosbar-${c.id}" style="width:0%;background:#ffd166"></div></div>
+          <span class="d-caos-val" id="caosval-${c.id}">0</span>
+          ${showTricks ? `<button class="btn-tac btn-caos" id="caos-${c.id}" title="Trucos: humo, blindaje, imán, radio, sabotaje y nube">Trucos</button>` : ""}
+          <span class="d-caos-chips" id="caoschips-${c.id}"></span>
+        </div>` : ""}
         <div class="d-tactics" id="tac-${c.id}">
           <button class="btn-tac btn-def" id="def-${c.id}" title="Defender: cierra la puerta una vuelta. Cuesta ritmo y goma, luego hay que esperar 2 vueltas.">Defender</button>
           <button class="btn-hold" id="hold-${c.id}" title="No atacar a tu compañero (mantiene posición sin pelear ni perder tiempo)">No atacar</button>
@@ -3054,6 +3215,14 @@
         };
       }
 
+      const caosBtn = document.getElementById(`caos-${c.id}`);
+      if (caosBtn) {
+        caosBtn.onclick = () => {
+          if (caosSheetCarId === c.id) closeCaosSheet();
+          else if (state && state.phase === "RACING" && !c.dnf && !c.finished) openCaosSheet(c);
+        };
+      }
+
       const t34Btn = document.getElementById(`t34-${c.id}`);
       if (t34Btn) {
         t34Btn.onclick = () => {
@@ -3089,7 +3258,6 @@
   function updateDriverCards() {
     const order = getSortedCars();
     const cir = currentCircuit;
-    const isGuest = mpSession.role === "guest";
     driverCars().forEach((c) => {
       const idx = order.indexOf(c);
       const pos = idx + 1;
@@ -3110,17 +3278,39 @@
       const behind = idx < order.length - 1 ? order[idx + 1] : null;
       document.getElementById(`gap-${c.id}`).textContent = c.dnf ? "" : `▲ ${gapLabel(ahead, c, true)} · ▼ ${gapLabel(behind, c, false)}`;
 
+      // Chaos row: team bar (same value on both cards), lock text, trick chips
+      const chRow = document.getElementById(`caos-row-${c.id}`);
+      if (chRow) {
+        const lock = chaosLock();
+        const lockTxt = lock === "early" ? `🔒 V${CH.LOCK_START + 1}` : lock === "neutral" ? "🔒 SC" : lock === "late" ? "🔒 fin" : lock ? "🔒" : "";
+        chRow.classList.toggle("is-locked", !!lock);
+        const bar = chaosBar(c.teamId);
+        const fill = document.getElementById(`caosbar-${c.id}`);
+        if (fill) fill.style.width = `${(bar / CH.MAX) * 100}%`;
+        const val = document.getElementById(`caosval-${c.id}`);
+        const valTxt = lockTxt || String(Math.floor(bar));
+        if (val && val.textContent !== valTxt) val.textContent = valTxt;
+        const chips = [];
+        const running = !c.dnf && !c.finished;
+        if (running && c.smokeLeft > 0) chips.push(`<span class="d-caos-chip" title="Cortina de humo activa">💨</span>`);
+        if (running && c.armorLeft > 0) chips.push(`<span class="d-caos-chip" title="Blindaje activo">🛡️</span>`);
+        if (running && c.magLeft > 0) chips.push(`<span class="d-caos-chip" title="Imán activo">🧲</span>`);
+        if (running && c.sabLeft > 0) chips.push(`<span class="d-caos-chip" title="Parada lenta durante ${c.sabLeft.toFixed(1)} vueltas más">🔧</span>`);
+        const chipsEl = document.getElementById(`caoschips-${c.id}`);
+        const chipsHtml = chips.join("");
+        if (chipsEl && chipsEl.dataset.k !== chipsHtml) { chipsEl.dataset.k = chipsHtml; chipsEl.innerHTML = chipsHtml; }
+        const caosBtn = document.getElementById(`caos-${c.id}`);
+        if (caosBtn) caosBtn.disabled = c.dnf || c.finished || state.phase !== "RACING";
+      }
+
       const t34Btn = document.getElementById(`t34-${c.id}`);
       if (t34Btn) {
-        const ammoHere = isGuest ? (mpSession.guestT34Ammo || 0) : ammoOf("host");
-        const target = ahead && !ahead.dnf && ahead.pitState === "TRACK" ? ahead : null;
-        const gapSec = target ? (target.progress - c.progress) * cir.baseLapSec : 99;
-        const armed = !!(state.phase === "RACING" && !state.safetyCar && !state.vsc && ammoHere > 0 && !c.dnf && !c.finished && c.pitState === "TRACK" && target && gapSec > 0 && gapSec <= 1.25);
-        t34Btn.disabled = !armed;
-        t34Btn.classList.toggle("armed", armed);
-        t34Btn.textContent = ammoHere > 0
-          ? (armed ? "¡Fuego!" : `T-34 · ${ammoHere}`)
-          : "T-34 · 0";
+        const why = chaosBlock(c, "cannon");
+        const aiming = state.chaos.aims.some((a) => a.from === c.id);
+        t34Btn.disabled = why !== null;
+        t34Btn.classList.toggle("armed", why === null);
+        t34Btn.textContent = aiming ? "Apuntando" : why === null ? "¡Fuego!" : why === "no_ammo" ? "Sin obús" : `T-34 · ${FMCaos.COST.cannon}`;
+        t34Btn.title = aiming ? "Ya estás apuntando" : why === null ? "Dispara al coche de delante (<1.25 s)" : (CAOS_REASON[why] || "No disponible");
       }
 
       // Tactical row: defend, hold, order, oil
@@ -3132,11 +3322,10 @@
 
       const oilBtn = document.getElementById(`oil-${c.id}`);
       if (oilBtn) {
-        const oilLeft = isGuest ? state.gOil === 1 : !state.oilUsed[c.teamId];
-        const oilOk = state.phase === "RACING" && !state.safetyCar && !state.vsc && !c.dnf && !c.finished && c.pitState === "TRACK" && c.lap >= 2 && oilLeft;
-        oilBtn.disabled = !oilOk || !oilTarget(c);
-        oilBtn.title = "Suelta aceite si tienes a alguien a menos de 1.5 s detrás. Una vez por escudería. A veces la FIA multa.";
-        oilBtn.textContent = oilLeft ? "Aceite" : "Usado";
+        const oilWhy = chaosBlock(c, "oil");
+        oilBtn.disabled = oilWhy !== null;
+        oilBtn.title = oilWhy !== null ? (CAOS_REASON[oilWhy] || "No disponible") : "Suelta aceite si tienes a alguien a menos de 1.5 s detrás. Cuesta barra de caos. A veces la FIA multa.";
+        oilBtn.textContent = oilWhy === null ? "Aceite" : `Aceite · ${FMCaos.COST.oil}`;
       }
 
       // Planned pit window alert, always reserves its line
@@ -3293,6 +3482,7 @@
 
   function triggerRedFlag(reason) {
     _frameSorted = null;
+    if (state && state.chaos) chaosClearAims();
     if (state && state.dec) ["host", "guest"].forEach((side) => closeDecision(side, "void"));
     state.redFlag = true;
     state.redFlagUsed = true;
@@ -3420,7 +3610,14 @@
       FMNet2P.send({ type: "EXPLOSION_SYNC", carId: target.id, progress: target.progress, lateral: target.lateral });
     }
 
-    const hit = Math.random() < 0.65;
+    const blocked = target.armorLeft > 0;
+    if (blocked) {
+      target.armorLeft = 0;
+      state._ckptDirty = true;
+      logEvent("CHAOS_BLOCKED", target.code, { kind: "cannon" });
+      addRadio("🛡️ BLINDAJE", `¡El blindaje aguanta el cañonazo!`, "warn");
+    }
+    const hit = !blocked && chaosRoll(shooter.teamId, "hit:" + target.id) < (target.defendLeft > 0 || target.smokeLeft > 0 ? CH.HIT_DEF : CH.HIT);
     if (hit) {
       target.dnf = true;
       target.dnfReason = "Volado por T-34 (85mm)";
@@ -3434,14 +3631,10 @@
     } else {
       target.targetLateral = target.lateral >= 0 ? -7.5 : 7.5;
       logEvent("T34_FIRED", shooter.code, { hit: false, target: target.code });
-      addRadio("💨 CAÑÓN T-34", `💨 ¡${shooter.code} dispara el 85mm y falla por centímetros! ¡${target.code} esquiva el cráter!`, "warn");
+      if (!blocked) addRadio("💨 CAÑÓN T-34", `💨 ¡${shooter.code} dispara el 85mm y falla por centímetros! ¡${target.code} esquiva el cráter!`, "warn");
     }
 
-    if (Math.random() < 0.22) {
-      shooter.fiaTimePenalty = (shooter.fiaTimePenalty || 0) + 10;
-      logEvent("FIA_T34_PENALTY", shooter.code, { penaltySec: 10 });
-      addRadio("🚨 FIA STEWARDS", `🚨 FIA STEWARDS: +10s a ${shooter.code} por artillería pesada en zona DRS.`, "warn");
-    }
+    chaosFine(shooter, "cannon");
     updateDriverCards();
   }
 
@@ -3518,7 +3711,7 @@
     return (raceBoldness[teamId] ??= Math.round((0.3 + Math.random() * 1.9) * 100) / 100);
   }
   function newCarFields() {
-    return { defendLeft: 0, defendCd: 0, slipLeft: 0, easeLeft: 0, limpLeft: 0, evEng: false, evLim: false, asked: [], stuckT: 0, retireQ: false, retired: false, pu: null, gpen: 0, ersFlow: 0 };
+    return { defendLeft: 0, defendCd: 0, slipLeft: 0, easeLeft: 0, limpLeft: 0, evEng: false, evLim: false, asked: [], stuckT: 0, retireQ: false, retired: false, pu: null, gpen: 0, ersFlow: 0, smokeLeft: 0, armorLeft: 0, magLeft: 0, sabLeft: 0, pirCd: 0, defPress: 0, sabKnow: false, pirated: false };
   }
   // Grid penalties: a car with gpen > 0 drops that many places (99 = back of the grid). In place, stable.
   function applyGridPens(cars) {
@@ -3535,12 +3728,13 @@
     });
   }
   function newStateFields() {
-    return { dec: { host: null, guest: null }, decSeq: 0, decGap: { host: 0, guest: 0 }, oilUsed: {}, oil: [], tail: false, tailT: 0, skipTail: false };
+    return { dec: { host: null, guest: null }, decSeq: 0, decGap: { host: 0, guest: 0 }, oil: [], chaos: FMCaos.fresh(Math.floor(Math.random() * 4294967296)), tail: false, tailT: 0, skipTail: false };
   }
   function humanSide(c) { return c.isPlayer ? "host" : c.isRemoteHuman ? "guest" : null; }
   // An open radio decision forces real time (1x) so the player can answer
   function simSpeed() {
     if (speedMult > 1 && state && state.dec && (state.dec.host || state.dec.guest)) return 1;
+    if (speedMult > 1 && state && state.chaos && state.chaos.aims.some((a) => { const t = carById(a.to); return !!t && (t.isPlayer || t.isRemoteHuman); })) return 1;
     return speedMult;
   }
   function pitLossNow() {
@@ -3674,6 +3868,10 @@
       }
     } else if (d.kind === "swap") {
       if (opt === "a") executeTeamOrder(c);
+    } else if (d.kind === "pirate") {
+      if (opt === "a") {
+        if (c.pitState === "TRACK") { c.nextTire = d.tire; executeBoxOrder(c, true); c.pirated = true; }
+      } else carRadio(c, "RADIO " + c.code, `"Esa orden no era nuestra. Seguimos fuera."`);
     } else {
       runIncident(c, d.kind, opt === "b");
     }
@@ -3727,7 +3925,7 @@
       const c = state.cars.find((x) => x.id === d.carId);
       const mate = c && d.kind === "swap" ? state.cars.find((x) => x.teamId === c.teamId && x !== c) : null;
       const gone = !c || c.dnf || c.finished || (d.kind === "retire" && c.retireQ)
-        || (d.kind === "box" && (c.pitQueued || c.pitState !== "TRACK"))
+        || ((d.kind === "box" || d.kind === "pirate") && (c.pitQueued || c.pitState !== "TRACK"))
         || (mate && mate.progress > c.progress)
         || (side === "guest" && !state.cars.some((x) => x.isRemoteHuman));
       if (gone) { closeDecision(side, "void"); return; }
@@ -3828,12 +4026,320 @@
     runIncident(c, kind, FMRace.aiRisk(kind, { gapAhead, gapBehind, risk: c.riskAppetite }, Math.random));
   }
 
+  // ===== PHASE 4: CHAOS BAR (tricks, T-34 and oil are paid from a per-team bar; pure rules in caos.js) =====
+  // Every random outcome goes through chaosRoll (seeded per race), so the guest can mirror the bar.
+  function chaosOn() { return FMCaos.on(curExtras()); }
+  function carById(id) { return state.cars.find((x) => x.id === id) || null; }
+  function aheadOf(c) { const o = getSortedCars(); const i = o.indexOf(c); return i > 0 ? o[i - 1] : null; }
+  function leaderLapNow() {
+    return Math.min(currentCircuit.totalLaps, Math.floor(Math.max(0, getLeaderProgress())) + 1);
+  }
+  function chaosLock() {
+    if (state.tail) return "late";
+    if (state.phase !== "RACING") return "stopped";
+    return FMCaos.lock(leaderLapNow(), currentCircuit.totalLaps, !!(state.safetyCar || state.vsc));
+  }
+  // Workshop level and FIA contact of a team (host management only; the guest mirrors the bar instead)
+  function chaosLvl(teamId) {
+    if (!mgmtOn()) return 0;
+    return ["host", "guest"].reduce((m, s) => { const a = champ.accounts[s]; return a && a.teamId === teamId ? Math.max(m, a.chaosLv || 0) : m; }, 0);
+  }
+  function chaosFriend(teamId) {
+    if (mpSession.role === "guest") return !!state.chaos.friend;
+    if (!mgmtOn()) return false;
+    return ["host", "guest"].some((s) => { const a = champ.accounts[s]; return !!a && a.teamId === teamId && !!a.chaosFia; });
+  }
+  function chaosBar(teamId) { return Math.max(0, Math.min(CH.MAX, state.chaos.bar[teamId] || 0)); }
+  function chaosRoll(teamId, tag) {
+    const ch = state.chaos;
+    const n = ch.ctr[teamId] || 0;
+    ch.ctr[teamId] = n + 1;
+    state._ckptDirty = true;
+    return FMCaos.roll(ch.seed, teamId + tag, n);
+  }
+  function chaosRefund(teamId, amount) {
+    state.chaos.bar[teamId] = Math.min(CH.MAX, chaosBar(teamId) + amount);
+    state._ckptDirty = true;
+  }
+  function chaosAdd(c, kind) {
+    const pos = getSortedCars().indexOf(c) + 1;
+    const amount = FMCaos.gain(kind, pos, state.cars.length, chaosLvl(c.teamId));
+    state.chaos.bar[c.teamId] = Math.min(CH.MAX, chaosBar(c.teamId) + amount);
+    state._ckptDirty = true;
+    if (humanSide(c)) logEvent("CHAOS_GAIN", c.code, { kind, amount, bar: state.chaos.bar[c.teamId] });
+  }
+  function chaosSpend(c, kind, target) {
+    const ch = state.chaos;
+    const cost = FMCaos.COST[kind];
+    ch.bar[c.teamId] = Math.max(0, chaosBar(c.teamId) - cost);
+    if (kind !== "armor") ch.uses[c.teamId] = (ch.uses[c.teamId] || 0) + 1; // armor is legal: it does not raise the FIA risk
+    state._ckptDirty = true;
+    logEvent("CHAOS_USE", c.code, { kind, cost, bar: ch.bar[c.teamId], target: target ? target.code : null, uses: ch.uses[c.teamId] });
+  }
+  // FIA roll for a dirty action. Always called after chaosSpend, so the previous uses are uses - 1.
+  function chaosFine(c, kind) {
+    const uses = Math.max(0, (state.chaos.uses[c.teamId] || 0) - 1);
+    const risk = FMCaos.fiaRisk(kind, uses, chaosFriend(c.teamId));
+    if (risk <= 0 || chaosRoll(c.teamId, "fia:" + kind) >= risk) return;
+    const sec = kind === "cannon" ? CH.FIA_CANNON_SEC : CH.FIA_SEC;
+    c.fiaTimePenalty = (c.fiaTimePenalty || 0) + sec;
+    logEvent("CHAOS_FIA", c.code, { kind, penaltySec: sec, risk: Number(risk.toFixed(3)) });
+    addRadio("FIA", `+${sec} s a ${c.name} por juego sucio.`, "warn");
+  }
+  // Nearest car ahead on another team that a radio or sabotage may target (ahead first, then behind)
+  function chaosRival(c, kind) {
+    const cir = currentCircuit;
+    const order = getSortedCars();
+    const idx = order.indexOf(c);
+    const fits = (t) => {
+      if (!t || t.teamId === c.teamId || t.pitState !== "TRACK" || t.dnf || t.finished) return false;
+      if (kind === "radio") return !(t.pitQueued || t.retireQ || (t.pirCd || 0) > 0 || cir.totalLaps - t.lap < 2);
+      if (kind === "sabotage") return !((t.sabLeft || 0) > 0);
+      return true;
+    };
+    const near = (t) => Math.abs(c.progress - t.progress) * cir.baseLapSec <= CH.TARGET_GAP;
+    const ahead = idx > 0 ? order[idx - 1] : null;
+    const behind = idx >= 0 && idx < order.length - 1 ? order[idx + 1] : null;
+    if (fits(ahead) && near(ahead)) return ahead;
+    if (fits(behind) && near(behind)) return behind;
+    return null;
+  }
+  // Reason why the car cannot use this action now, or null when it can
+  function chaosBlock(c, kind) {
+    if (!state || !c) return "no_car";
+    if (kind === "cannon" ? cannonMode() === "off" : kind === "oil" ? !ruleOn("oil") : !ruleOn("tricks")) return "rule_off";
+    if (c.dnf || c.finished || c.pitState !== "TRACK") return "car_unavailable";
+    const lock = chaosLock();
+    if (lock) return lock;
+    if (humanSide(c) && (state.paused || (mpSession.role !== "guest" && speedMult === 0))) return "paused";
+    if (chaosBar(c.teamId) < FMCaos.COST[kind]) return "no_bar";
+    const ch = state.chaos;
+    const ahead = aheadOf(c);
+    const gap = ahead ? (ahead.progress - c.progress) * currentCircuit.baseLapSec : 99;
+    const rival = !!ahead && ahead.teamId !== c.teamId && ahead.pitState === "TRACK" && !ahead.dnf && !ahead.finished;
+    switch (kind) {
+      case "cannon": {
+        const human = c.isPlayer || c.isRemoteHuman;
+        const ammo = human ? (mpSession.role === "guest" ? (mpSession.guestT34Ammo || 0) : ammoOf(sideOfCar(c))) : (c.aiT34Ammo || 0);
+        if (ammo <= 0) return "no_ammo";
+        if (ch.aims.some((a) => { const s = carById(a.from); return !!s && s.teamId === c.teamId; })) return "busy";
+        if (!rival || gap <= 0 || gap > CH.AIM_RANGE) return "no_target";
+        if (ahead.smokeLeft > 0) return "smoke";
+        return null;
+      }
+      case "oil": return state.oil.some((o) => o.teamId === c.teamId) || (mpSession.role === "guest" && c.oilLive) ? "active" : oilTarget(c) ? null : "no_target";
+      case "smoke": return c.smokeLeft > 0 ? "active" : null;
+      case "armor": return c.armorLeft > 0 ? "active" : null;
+      case "magnet":
+        if (c.magLeft > 0) return "active";
+        if (!rival || gap < 0 || gap > CH.MAG_RANGE) return "no_target";
+        if (ahead.smokeLeft > 0) return "smoke";
+        return null;
+      case "radio":
+      case "sabotage": return chaosRival(c, kind) ? null : "no_target";
+      case "cloud": return ch.cloud ? "active" : null;
+      default: return "no_kind";
+    }
+  }
+  // Applies a trick. Called by the AI, by the host's own buttons and by a guest command ("trick").
+  function chaosUse(c, kind) {
+    const why = chaosBlock(c, kind);
+    if (why) return rejectCmd(c, kind, why);
+    const t = kind === "radio" || kind === "sabotage" ? chaosRival(c, kind) : null;
+    const tSide = t ? humanSide(t) : null;
+    if (kind === "radio" && tSide && state.dec[tSide]) {
+      if (humanSide(c)) carRadio(c, "📻 " + c.code, `"Su radio está ocupada. Prueba en un momento."`);
+      return rejectCmd(c, kind, "busy");
+    }
+    chaosSpend(c, kind, t);
+    chaosFine(c, kind);
+    const human = !!humanSide(c);
+    const cir = currentCircuit;
+    const frac = ((c.progress % 1) + 1) % 1;
+    if (kind === "smoke") {
+      c.smokeLeft = CH.SMOKE_LAPS;
+      addRadio("💨 " + c.code, `¡${c.name} despliega una cortina de humo!`, "warn");
+    } else if (kind === "armor") {
+      c.armorLeft = CH.ARMOR_LAPS;
+      if (human) carRadio(c, "🛡️ " + c.code, `"Blindaje activado. Aguantamos el próximo ataque."`);
+    } else if (kind === "magnet") {
+      c.magLeft = CH.MAG_LAPS;
+      const a = aheadOf(c);
+      addRadio("🧲 " + c.code, `¡${c.name} se pega a la estela de ${a ? a.code : "delante"}!`, "warn");
+    } else if (kind === "oil") {
+      if (state.oil.length >= 14) state.oil.shift();
+      state.oil.push({ id: "o" + (++state.decSeq), teamId: c.teamId, prog: c.progress, lat: Math.round((c.lateral || 0) * 10) / 10, until: state.raceTime + RK.OIL_LIFE_LAPS * cir.baseLapSec, hit: [c.id], slips: 0 });
+      logEvent("OIL_DROP", c.code, { team: c.teamName });
+      addRadio("🛢️ ACEITE", `¡${c.name} suelta aceite en la pista!`, "warn");
+    } else if (kind === "cloud") {
+      state.chaos.cloud = { sec: (FMCaos.sectorOf(frac) + 2) % 3, until: state.raceTime + CH.CLOUD_LAPS * cir.baseLapSec, by: c.teamId };
+      addRadio("☁️ " + c.code, `¡Nube artificial de ${c.name}! Llueve en el sector ${state.chaos.cloud.sec + 1}.`, "warn");
+    } else if (kind === "sabotage") {
+      t.sabLeft = CH.SAB_LAPS;
+      t.sabKnow = tSide ? true : chaosRoll(c.teamId, "know:" + t.id) < ((t.strategyIQ || 0) / 100) * 0.7;
+      if (tSide) carRadio(t, "🔧 BOX " + t.code, "Alguien tocó nuestras pistolas. Si paras pronto, la parada será lenta.", "warn");
+      if (human) carRadio(c, "🔧 " + c.code, `"Hecho: sabotaje a ${t.code}."`);
+    } else if (kind === "radio") {
+      let fell = false;
+      if (tSide) openDecision(t, { kind: "pirate", tire: t.nextTire });
+      else {
+        fell = chaosRoll(c.teamId, "radio:" + t.id) < Math.min(0.4, Math.max(0.1, 0.62 - (t.strategyIQ || 0) / 200));
+        if (fell) { t.pitQueued = true; t.nextTire = bestTire(t); t.pirated = true; }
+      }
+      t.pirCd = CH.PIR_CD;
+      logEvent("CHAOS_RADIO", t.code, { fell, human: !!tSide });
+      if (human) carRadio(c, "📻 " + c.code, `"Hecho: orden falsa a ${t.code}."`);
+    }
+    state._ckptDirty = true;
+  }
+  // Cannon: pays now, fires after AIM_SEC (plus the network grace of a remote target)
+  function chaosAim(c) {
+    const why = chaosBlock(c, "cannon");
+    if (why) return rejectCmd(c, "t34", why);
+    const target = aheadOf(c);
+    chaosSpend(c, "cannon", target);
+    const ping = window.FMNet2P ? (FMNet2P.getState().pingMs || 0) : 0;
+    const grace = target.isRemoteHuman ? Math.min(1, ping / 1000) : 0;
+    state.chaos.aims.push({ from: c.id, to: target.id, left: CH.AIM_SEC, grace });
+    logEvent("CHAOS_AIM", c.code, { target: target.code, grace: Number(grace.toFixed(2)) });
+    if (target.isPlayer || target.isRemoteHuman) {
+      carRadio(target, "🎯 " + target.code, `¡${c.name} te está apuntando!`, "warn");
+    } else if (ruleOn("tricks") && chaosBlock(target, "armor") === null && chaosRoll(target.teamId, "armor:" + c.id) < 0.5) {
+      chaosUse(target, "armor");
+    } else if ((target.defendLeft || 0) <= 0 && (target.defendCd || 0) <= 0 && chaosRoll(target.teamId, "def:" + c.id) < 0.5) {
+      executeDefend(target);
+    }
+  }
+  function chaosVoidShot(s) {
+    if (!s) return;
+    chaosRefund(s.teamId, FMCaos.COST.cannon);
+    state.chaos.uses[s.teamId] = Math.max(0, (state.chaos.uses[s.teamId] || 0) - 1);
+  }
+  function chaosClearAims() {
+    const ch = state.chaos;
+    ch.aims.forEach((a) => chaosVoidShot(carById(a.from)));
+    ch.aims = [];
+    state._ckptDirty = true;
+  }
+  // Runs every step: aims count down (grace first); a shot that is still on target fires, the rest lose half the cost
+  function stepAims(dt) {
+    const ch = state.chaos;
+    if (!ch.aims.length) return;
+    if (state.safetyCar || state.vsc) { chaosClearAims(); return; }
+    const step = dt * simSpeed();
+    ch.aims.forEach((a) => {
+      const g = Math.min(a.grace, step);
+      a.grace -= g;
+      a.left -= step - g;
+    });
+    const due = ch.aims.filter((a) => a.left <= 0);
+    if (!due.length) return;
+    ch.aims = ch.aims.filter((a) => a.left > 0);
+    state._ckptDirty = true;
+    for (const a of due) {
+      const sh = carById(a.from), tg = carById(a.to);
+      if (state.phase !== "RACING") { chaosVoidShot(sh); continue; } // an earlier shot of this step stopped the race
+      const live = !!sh && !!tg && !sh.dnf && !sh.finished && sh.pitState === "TRACK" && !tg.dnf && !tg.finished && tg.pitState === "TRACK";
+      const gap = live ? (tg.progress - sh.progress) * currentCircuit.baseLapSec : 0;
+      if (live && gap > 0 && gap <= CH.AIM_SLACK) {
+        if (state.safetyCar || state.vsc) { chaosVoidShot(sh); continue; } // a shot just before this one
+        fireT34Cannon(sh, tg);
+      } else {
+        if (sh) chaosRefund(sh.teamId, FMCaos.COST.cannon / 2);
+        logEvent("CHAOS_AIM_LOST", sh ? sh.code : null, { target: tg ? tg.code : null });
+        if (sh && humanSide(sh)) carRadio(sh, "🎯 " + sh.code, `"Se escapó del tiro."`);
+      }
+    }
+  }
+  // Bar gains that need the race to run: passing a rival and holding one off (defend)
+  function chaosGains(simDt) {
+    const ch = state.chaos;
+    const cir = currentCircuit;
+    if (state.safetyCar || state.vsc) { state.cars.forEach((c) => { c._chA = null; }); return; }
+    ch.t += simDt;
+    if (ch.t < 1) return;
+    const el = ch.t;
+    ch.t = 0;
+    const lead = leaderLapNow();
+    const order = getSortedCars();
+    for (let rank = 0; rank < order.length; rank++) {
+      const c = order[rank];
+      if (c.dnf || c.finished || c.pitState !== "TRACK") { c._chA = null; continue; }
+      if (c._chA) {
+        const x = carById(c._chA);
+        const xOk = !!x && !x.dnf && !x.finished && x.pitState === "TRACK";
+        const g = xOk ? (c.progress - x.progress) * cir.baseLapSec : -1;
+        if (g >= 0 && g < 0.2) continue;
+        if (g >= 0.2) {
+          const key = `${c.id}>${x.id}`;
+          if (lead >= CH.GAIN_FROM && !ch.got[key] && !x.punctured && !(x.slipLeft > 0) && !(x.limpLeft > 0) && !(x.lettingPassTimer > 0)) {
+            ch.got[key] = 1;
+            chaosAdd(c, "pass");
+          }
+          c._chA = null;
+          continue;
+        }
+        c._chA = null;
+      }
+      for (let i = rank - 1; i >= 0; i--) {
+        const r = order[i];
+        if (r.teamId === c.teamId || r.dnf || r.finished || r.pitState !== "TRACK") continue;
+        if ((r.progress - c.progress) * cir.baseLapSec <= 3) c._chA = r.id;
+        break;
+      }
+      if (c.defendLeft > 0) {
+        for (let i = rank + 1; i < order.length; i++) {
+          const r = order[i];
+          if (r.teamId === c.teamId || r.dnf || r.finished || r.pitState !== "TRACK") continue;
+          if ((c.progress - r.progress) * cir.baseLapSec < 1.0) { c.defPress = (c.defPress || 0) + el; ch.defBy[c.id] = r.id; }
+          break;
+        }
+      }
+    }
+  }
+  // A defence that ran out: counts only if the chaser is still behind and pressed long enough
+  function chaosDefended(c) {
+    const ch = state.chaos;
+    const pressed = (c.defPress || 0) >= 0.35 * currentCircuit.baseLapSec;
+    const by = ch.defBy[c.id] ? carById(ch.defBy[c.id]) : null;
+    c.defPress = 0;
+    if (!pressed || !by || by.dnf || by.finished || by.pitState !== "TRACK" || by.progress >= c.progress) return;
+    const key = `${c.id}>${by.id}`;
+    if (leaderLapNow() < CH.GAIN_FROM || (ch.defN[key] || 0) >= CH.DEF_MAX) return;
+    ch.defN[key] = (ch.defN[key] || 0) + 1;
+    chaosAdd(c, "defend");
+  }
+  // Bits for the snapshot: 1 smoke, 2 armor, 4 magnet, 8 sabotage, 16 radio cooldown, 32 own slick on track
+  function chaosBits(c) {
+    return (c.smokeLeft > 0 ? 1 : 0) | (c.armorLeft > 0 ? 2 : 0) | (c.magLeft > 0 ? 4 : 0) | (c.sabLeft > 0 ? 8 : 0) |
+      (c.pirCd > 0 ? 16 : 0) | (state.oil.some((o) => o.teamId === c.teamId) ? 32 : 0);
+  }
+  // AI side: a random roll decides WHEN it acts; the choice is uniform among the allowed options
+  function aiChaos(c, { ahead, gapSec, gapBehind, rank }, simDt) {
+    if (Math.random() >= simDt * CH.AI_RATE * (0.5 + c.riskAppetite)) return;
+    if (chaosLock()) return;
+    const bar = chaosBar(c.teamId);
+    if ((c.aiT34Ammo || 0) > 0 && ahead && ahead.teamId !== c.teamId && gapSec >= 0 && gapSec <= 0.9 && chaosBlock(c, "cannon") === null) { chaosAim(c); return; }
+    // An armed team saves the bar for its shot (in total war only the bold ones do)
+    if ((c.boldness > 1.1 || cannonMode() === "normal") && bar < FMCaos.COST.cannon && state.cars.some((x) => x.teamId === c.teamId && !x.dnf && (x.aiT34Ammo || 0) > 0)) return;
+    const cands = [];
+    if (gapBehind < 0.9 && chaosBlock(c, "oil") === null) cands.push("oil");
+    if (gapBehind < 1 && chaosBlock(c, "smoke") === null) cands.push("smoke");
+    if (gapSec >= 0.8 && gapSec <= 2.5 && c.tireLife > 45 && !c.pitQueued && chaosBlock(c, "magnet") === null) cands.push("magnet");
+    if (chaosBlock(c, "sabotage") === null) cands.push("sabotage");
+    if (chaosBlock(c, "radio") === null) cands.push("radio");
+    if (state.weather < WET_LIGHT && ((c.traits || []).includes("rainMaster") || rank >= 8) && chaosBlock(c, "cloud") === null) cands.push("cloud");
+    if (!cands.length) return;
+    chaosUse(c, cands[Math.floor(Math.random() * cands.length)]);
+  }
+
   function executeDefend(c) {
     if (!state || !c || state.phase !== "RACING" || c.dnf || c.finished || c.pitState !== "TRACK"
       || state.safetyCar || state.vsc || c.defendLeft > 0 || c.defendCd > 0) {
       return rejectCmd(c, "defend", "not_allowed");
     }
     c.defendLeft = RK.DEFEND_LAPS;
+    c.defPress = 0;
     c.defendCd = RK.DEFEND_LAPS + RK.DEFEND_CD;
     state._ckptDirty = true;
     logEvent("DEFEND", c.code, {});
@@ -3846,25 +4352,7 @@
   }
   function executeOil(c) {
     if (!state || !c) return undefined;
-    const cir = currentCircuit;
-    if (!ruleOn("oil")) return rejectCmd(c, "oil", "rule_off");
-    if (state.phase !== "RACING") return rejectCmd(c, "oil", "not_racing");
-    if (state.safetyCar || state.vsc) return rejectCmd(c, "oil", "neutralized");
-    if (c.dnf || c.finished || c.pitState !== "TRACK") return rejectCmd(c, "oil", "car_unavailable");
-    if (c.lap < 2) return rejectCmd(c, "oil", "too_early");
-    if (state.oilUsed[c.teamId]) return rejectCmd(c, "oil", "already_used");
-    if (!oilTarget(c)) return rejectCmd(c, "oil", "nobody_behind");
-    state.oilUsed[c.teamId] = true;
-    if (state.oil.length >= 14) state.oil.shift();
-    state.oil.push({ id: "o" + (++state.decSeq), teamId: c.teamId, prog: c.progress, lat: Math.round((c.lateral || 0) * 10) / 10, until: state.raceTime + RK.OIL_LIFE_LAPS * cir.baseLapSec, hit: [c.id], slips: 0 });
-    state._ckptDirty = true;
-    logEvent("OIL_DROP", c.code, { team: c.teamName });
-    addRadio("🛢️ ACEITE", `¡${c.name} suelta aceite en la pista!`, "warn");
-    if (Math.random() < RK.OIL_FIA_P) {
-      c.fiaTimePenalty += RK.OIL_FIA_PEN;
-      logEvent("OIL_FIA", c.code, { penaltySec: RK.OIL_FIA_PEN });
-      addRadio("FIA", `+${RK.OIL_FIA_PEN} s a ${c.name} por tirar aceite.`, "warn");
-    }
+    return chaosUse(c, "oil");
   }
 
   function oilTarget(c) {
@@ -3924,6 +4412,7 @@
   function stepSimulation(dt) {
     if (!state || state.phase !== "RACING" || state.paused || speedMult === 0) return;
     _frameSorted = null;
+    const chOn = chaosOn();
 
     const cir = currentCircuit;
     const simDt = dt * simSpeed() * 2.4;
@@ -3997,6 +4486,11 @@
     }
 
     stepDecisions(dt, simDt);
+    if (chOn) {
+      stepAims(dt);
+      if (state.phase !== "RACING") return;
+      if (state.chaos.cloud && state.raceTime >= state.chaos.cloud.until) { state.chaos.cloud = null; state._ckptDirty = true; }
+    }
     const sorted = getSortedCars();
 
     // Gaps use the positions at the start of the step, so racing works the same at 1x and 8x
@@ -4037,6 +4531,14 @@
                 logEvent("PIT_BOTCHED", c.code, { team: c.teamName, extraSec: Number(penalty.toFixed(2)), totalStopSec: Number(stopTime.toFixed(2)) });
                 addRadio("⚠️ BOX " + c.code, `¡Problemas con la rueda en ${c.teamName}! Parada lenta de ${stopTime.toFixed(1)}s.`, "warn");
               }
+              if (chOn && c.sabLeft > 0) {
+                stopTime += CH.SAB_SEC;
+                c.sabLeft = 0;
+                botched = true;
+                logEvent("CHAOS_SABOTAGE_HIT", c.code, { extraSec: CH.SAB_SEC });
+                addRadio("⚠️ BOX " + c.code, `¡Pistola saboteada en ${c.teamName}! Parada lenta de ${stopTime.toFixed(1)}s.`, "warn");
+              }
+              c._pitGood = !botched && stopTime <= Math.max(2.0, 3.85 - (c.pitSkill - 74) * 0.072);
               c.pitStopDuration = stopTime;
               c.pitBotched = botched;
             }
@@ -4056,6 +4558,7 @@
             c.pitState = "PIT_OUT";
             c.pitTimer = 0;
             logEvent("PIT_STOP", c.code, { oldTire, oldLife, newTire: c.tire, stopDurationSec: Number(c.pitStopDuration.toFixed(2)), botched: !!c.pitBotched });
+            if (chOn && c._pitGood && leaderLapNow() >= CH.GAIN_FROM && (state.chaos.pitN[c.id] || 0) < CH.PIT_MAX) { state.chaos.pitN[c.id] = (state.chaos.pitN[c.id] || 0) + 1; chaosAdd(c, "pit"); }
             if (c.isPlayer && !c.pitBotched) {
               addRadio("🔧 BOX " + c.code, `Parada completada en ${c.pitStopDuration.toFixed(2)}s → neumáticos ${TIRES[c.tire].name}.`, "pit");
             }
@@ -4167,6 +4670,10 @@
             if (!isWetTrack && nextLapForecast >= WET_LIGHT) idealTire = "I";
           }
 
+          if (shouldPit && c.sabLeft > 0 && c.sabKnow && !c.punctured && c.tireLife > 25 && !weatherMismatch && !wornOut) {
+            shouldPit = false;
+            logEvent("AI_STRATEGY_CALL", c.code, { team: c.teamName, decision: "WAIT_SABOTAGE", lapsRem, tire: c.tire, tireLife: Math.round(c.tireLife) });
+          }
           if (shouldPit && !c.punctured && !(mustPit && lapsRem <= 2) && Math.random() < ((100 - c.strategyIQ) / 100) * (wornOut ? 0.5 : 1) * 0.22) {
             shouldPit = false;
             logEvent("AI_STRATEGY_CALL", c.code, { team: c.teamName, decision: "STAY_OUT_BLUNDER", lapsRem, tire: c.tire, tireLife: Math.round(c.tireLife), estGainSec: Number(estGainTotalSec.toFixed(1)), pitCostSec: Number(pitCostSec.toFixed(1)) });
@@ -4181,20 +4688,23 @@
         c.paceMode = aiPaceMode(c, ahead && ahead.pitState === "TRACK" ? gapSec : 99, gapBehind, cir.totalLaps - c.lap);
         c.ersMode = gapSec > 0 && gapSec < 1.0 && c.ers > (c.ersMode === "attack" ? 18 : 45) ? "attack" : "neutral";
         if (gapBehind < 0.9 && c.defendCd <= 0 && !state.safetyCar && !state.vsc && c.lap >= 2 && Math.random() < simDt * RK.DEFEND_AI_RATE * (0.5 + c.riskAppetite)) executeDefend(c);
-        if (ruleOn("oil") && c.lap >= 3 && gapBehind < 0.9 && !state.oilUsed[c.teamId] && Math.random() < simDt * RK.OIL_AI_RATE) executeOil(c);
+        if (chOn) aiChaos(c, { ahead, gapSec, gapBehind, rank }, simDt);
       }
 
       if (c.isPlayer || c.isRemoteHuman) checkDecisions(c, { ahead, lapsRem: cir.totalLaps - c.lap });
 
       // Physics, Driver Traits & Track Evolution
+      const lapFrac = ((c.progress % 1) + 1) % 1;
+      const inCloud = chOn && !!state.chaos.cloud && FMCaos.sectorOf(lapFrac) === state.chaos.cloud.sec;
+      const wx = inCloud ? Math.max(state.weather, CH.CLOUD_WX) : state.weather;
       const tInfo = TIRES[c.tire];
       let grip = tInfo.grip;
       const isRainMaster = c.traits && c.traits.includes("rainMaster");
       const isTireWhisperer = c.traits && c.traits.includes("tireWhisperer");
       const isAggressive = c.traits && c.traits.includes("aggressive");
 
-      if (state.weather >= 0.25) {
-        const wBlend = Math.min(1, (state.weather - 0.2) / 0.45);
+      if (wx >= 0.25) {
+        const wBlend = Math.min(1, (wx - 0.2) / 0.45);
         grip = grip * (1 - wBlend) + tInfo.wetGrip * wBlend;
         if (isRainMaster) grip += 0.018 * wBlend; // Rain Master shines in the wet!
       }
@@ -4209,13 +4719,12 @@
       const paceMult = paceSpeedMult(c, isAggressive);
       const traitWearMult = (isTireWhisperer ? 0.84 : 1.0) * (isAggressive ? 1.14 : 1.0);
       // Wet tires overheat & shred fast on dry asphalt; SC/VSC significantly reduces tire wear
-      const dryWetWearMult = state.weather < 0.20 ? (c.tire === "W" ? 2.8 : c.tire === "I" ? 2.1 : 1.0) : 1.0;
+      const dryWetWearMult = wx < 0.20 ? (c.tire === "W" ? 2.8 : c.tire === "I" ? 2.1 : 1.0) : 1.0;
       const scWearMult = (state.safetyCar || state.vsc) ? 0.35 : 1.0;
-      const wearMult = (PACE_WEAR[c.paceMode] ?? 1) * (1 + overheat * 0.5) * traitWearMult * dryWetWearMult * scWearMult * (c.wearMult || 1) * (c.defendLeft > 0 ? RK.DEFEND_WEAR : 1);
+      const wearMult = (PACE_WEAR[c.paceMode] ?? 1) * (1 + overheat * 0.5) * traitWearMult * dryWetWearMult * scWearMult * (c.wearMult || 1) * (c.defendLeft > 0 ? RK.DEFEND_WEAR : 1) * (c.magLeft > 0 ? CH.MAG_WEAR : 1);
 
       if (c.paceMode === "push" && !state.safetyCar && !state.vsc) c.pushT = (c.pushT || 0) + simDt;
 
-      const lapFrac = ((c.progress % 1) + 1) % 1;
       const cornerFactor = cornerSpeedFactor(lapFrac);
       // ERS: battery cap and regen follow the battery and electronics parts
       const ersPu = c.pu ? c.pu.h : null;
@@ -4245,8 +4754,8 @@
       c.ersFlow = Math.abs(ersDelta) < 1e-4 ? 0 : ersDelta > 0 ? 1 : -1;
 
       const noDrsRule = ruleOn("noDRS");
-      const drsAllowed = !noDrsRule && !state.safetyCar && !state.vsc && state.weather < 0.3 && c.lap >= 2;
-      c.drsActive = drsAllowed && inDRSZone(lapFrac) && ahead && ahead.pitState === "TRACK" && gapSec > 0 && gapSec < 1.05;
+      const drsAllowed = !noDrsRule && !state.safetyCar && !state.vsc && wx < 0.3 && c.lap >= 2;
+      c.drsActive = drsAllowed && inDRSZone(lapFrac) && ahead && ahead.pitState === "TRACK" && gapSec > 0 && gapSec < 1.05 && !(ahead && ahead.smokeLeft > 0);
       const drsMult = c.drsActive ? (1 + 0.03 * cir.overtakeEase) : 1.0;
 
       const effPace = c.paceStat + (c.managed ? ((c.morale - 70) / 30) * 2.0 : 0);
@@ -4300,7 +4809,7 @@
         const pushRisk = (c.paceMode === "push" ? 1.45 : (c.paceMode === "save" ? 0.65 : 1.0)) * (1 + overheat * 1.2);
         const traitRisk = isAggressive ? 1.25 : 1.0;
         // Calibrated so Interlagos (86%) / Monaco (70%) see ~1-2 real crashes per race, Monza (31%) rare
-        const crashRatePerSec = 0.000048 * cir.scChance * expRisk * weatherRisk * wearRisk * pushRisk * traitRisk;
+        const crashRatePerSec = 0.000048 * cir.scChance * expRisk * weatherRisk * wearRisk * pushRisk * traitRisk * (inCloud ? CH.CLOUD_CRASH : 1);
         if (Math.random() < simDt * crashRatePerSec) {
           c.dnf = true;
           c.dnfReason = onSlicksInRain ? "Aquaplaning / Muro" : "Choque";
@@ -4340,14 +4849,6 @@
         continue;
       }
 
-      // 3. AI T-34 85mm cannon usage
-      if (cannonMode() !== "off" && !c.isPlayer && !c.isRemoteHuman && (c.aiT34Ammo || 0) > 0 && !state.safetyCar && !state.vsc && c.lap >= 3 && c.lap < cir.totalLaps && c.pitState === "TRACK") {
-        if (ahead && !ahead.dnf && !ahead.finished && ahead.pitState === "TRACK" && ahead.teamId !== c.teamId && gapSec > 0 && gapSec < 0.65 && Math.random() < simDt * 0.04) {
-          fireT34Cannon(c, ahead);
-          if (state.redFlag) return;
-        }
-      }
-
       // Team order timers & high-ego radio complaints when stuck behind teammate
       if (c.orderCooldown > 0) c.orderCooldown = Math.max(0, c.orderCooldown - simDt);
       if (c.complainCooldown > 0) c.complainCooldown = Math.max(0, c.complainCooldown - simDt);
@@ -4369,6 +4870,8 @@
       let lapSpeed = (1 / cir.baseLapSec) * skillFactor * grip * paceMult * ersMult * drsMult * scFactor * punctureMult * yieldMult * puMode.spd
         * (c.defendLeft > 0 ? RK.DEFEND_SPEED : 1) * (c.easeLeft > 0 ? RK.EASE_SPEED : 1) * (c.limpLeft > 0 ? RK.LIMP_SPEED : 1) * (c.slipLeft > 0 ? RK.SLIP_SPEED : 1);
 
+      // Chaos magnet: slipstream pull toward the car ahead (not under SC/VSC, not into smoke)
+      if (c.magLeft > 0 && ahead && ahead.pitState === "TRACK" && gapSec > 0.35 && gapSec < 3 && !state.safetyCar && !state.vsc && !(ahead.smokeLeft > 0)) lapSpeed *= CH.MAG_SPEED;
       if (c.lettingPassTimer > 0) {
         c.targetLateral = 9.5;
       } else if ((state.safetyCar || state.vsc) && ahead && ahead.pitState === "TRACK" && gapLaps > 0 && gapLaps < 0.014) {
@@ -4387,7 +4890,7 @@
         // Pushing helps to find the gap, it does not open it by itself
         // A defended position holds until the chaser finds the gap; a much faster car just drives by
         const attack = (c.racecraft > ahead.racecraft ? 0.1 : 0) + (c.paceMode === "push" ? 0.15 * (1 - overheat) : 0) + (c.drsActive ? 0.2 : 0) + aggrBonus * 0.5;
-        if (ahead.defendLeft > 0 && Math.random() < (simDt / cir.baseLapSec) * (RK.DEFEND_BREAK + attack)) ahead.defendLeft = 0;
+        if (ahead.defendLeft > 0 && Math.random() < (simDt / cir.baseLapSec) * (RK.DEFEND_BREAK + attack)) { ahead.defendLeft = 0; ahead.defPress = 0; }
         const guarded = ahead.defendLeft > 0 && lapSpeed < (ahead._lastLapSpeed || 0) * RK.DEFEND_EDGE;
         const passChance = (c.racecraft > ahead.racecraft ? 0.35 + aggrBonus : 0) + (c.paceMode === "push" ? 0.3 * (1 - overheat) : 0);
         if (guarded && ahead.lettingPassTimer <= 0) {
@@ -4406,7 +4909,14 @@
       const prevProg = c.progress;
       const deltaProg = lapSpeed * (cornerFactor / 0.84) * simDt;
       c.progress += deltaProg;
+      const dlBefore = c.defendLeft;
       c.defendLeft = Math.max(0, c.defendLeft - deltaProg);
+      if (chOn && dlBefore > 0 && c.defendLeft === 0) chaosDefended(c);
+      c.smokeLeft = Math.max(0, (c.smokeLeft || 0) - deltaProg);
+      c.armorLeft = Math.max(0, (c.armorLeft || 0) - deltaProg);
+      c.magLeft = Math.max(0, (c.magLeft || 0) - deltaProg);
+      c.sabLeft = Math.max(0, (c.sabLeft || 0) - deltaProg);
+      c.pirCd = Math.max(0, (c.pirCd || 0) - deltaProg);
       c.defendCd = Math.max(0, c.defendCd - deltaProg);
       c.easeLeft = Math.max(0, c.easeLeft - deltaProg);
       c.limpLeft = Math.max(0, c.limpLeft - deltaProg);
@@ -4437,6 +4947,10 @@
         c.pitEnterTime = state.raceTime;
         c.pitEnterPos = rank + 1;
         c.pitEnterGap = Number(((getLeaderProgress() - c.progress) * cir.baseLapSec).toFixed(2));
+        if (c.pirated) {
+          if (humanSide(c)) carRadio(c, "⚠️ BOX " + c.code, `"¡Nadie pidió esta parada! La orden era falsa."`, "warn");
+          c.pirated = false;
+        }
         logEvent("PIT_ENTER", c.code, { posBefore: c.pitEnterPos, gapBeforeSec: c.pitEnterGap, tire: c.tire, tireLife: Math.round(c.tireLife), nextTire: c.nextTire });
         continue;
       }
@@ -4448,9 +4962,14 @@
           if (o.hit.length < 30) o.hit.push(c.id);
           state._ckptDirty = true;
           if (state.safetyCar || state.vsc) continue;
-          let slipP = state.weather >= WET_LIGHT ? RK.OIL_SLIP_WET : RK.OIL_SLIP_P;
+          let slipP = wx >= WET_LIGHT ? RK.OIL_SLIP_WET : RK.OIL_SLIP_P;
           if (c.traits && c.traits.includes("rainMaster")) slipP *= 0.6;
-          if (Math.random() < slipP) {
+          if (chaosRoll(o.teamId, "slip:" + c.id) < slipP) {
+            if (c.armorLeft > 0) {
+              c.armorLeft = 0;
+              logEvent("CHAOS_BLOCKED", c.code, { kind: "oil" });
+              continue;
+            }
             c.slipLeft = RK.OIL_SEC;
             if (++o.slips >= RK.OIL_MAX_SLIPS) o.until = 0; // cleaned by the cars that slid on it
             c.tireLife = Math.max(1, c.tireLife - RK.OIL_WEAR);
@@ -4499,6 +5018,7 @@
     }
 
     if (state.oil.length) state.oil = state.oil.filter((o) => state.raceTime <= o.until);
+    if (chOn) chaosGains(simDt);
 
     // Smooth lateral anti-clipping separation (NEVER teleports cars backwards! Only steers side-by-side on the SAME lap)
     _frameSorted = null;
@@ -4784,6 +5304,7 @@
     skip: document.getElementById("btn-skip-tail"),
     oil: document.getElementById("hud-oil"),
     oilN: document.getElementById("hud-oil-n"),
+    cloud: document.getElementById("hud-cloud"),
   };
   let rdShownId = 0;
   let lastPlaySpeed = 1;
@@ -4885,6 +5406,11 @@
     } else if (k === "t" || k === "g") {
       const car = k === "t" ? c1 : c2;
       if (car) act(() => click(`#def-${car.id}`));
+    } else if (k === "c" || k === "v") {
+      const car = k === "c" ? c1 : c2;
+      if (car) act(() => click(`#caos-${car.id}`));
+    } else if (k === "b") {
+      if (caosAlertEl && !caosAlertEl.classList.contains("hidden")) act(() => click("#caos-alert-armor"));
     } else if (k === "p") act(() => document.getElementById("btn-live-strategy").click());
   });
   const pauseKeysEl = document.getElementById("pause-keys");
@@ -4907,6 +5433,13 @@
     const leader = sorted[0];
     const lapNow = Math.min(cir.totalLaps, Math.max(1, leader.lap));
     elLap.textContent = `${lapNow} / ${cir.totalLaps}`;
+    renderCaosSheet();
+    if (raceUi.cloud) {
+      const cl = state.chaos && state.chaos.cloud;
+      raceUi.cloud.classList.toggle("hidden", !cl);
+      const cloudTxt = cl ? `☁️ Nube en sector ${cl.sec + 1}` : "";
+      if (cl && raceUi.cloud.textContent !== cloudTxt) raceUi.cloud.textContent = cloudTxt;
+    }
 
     elFlag.className = "stat-pill " + (state.phase === "FINISHED" ? "flag-checkered" : state.redFlag ? "flag-red" : (state.safetyCar || state.vsc) ? "flag-sc" : "flag-green");
     elFlagText.textContent = state.phase === "FINISHED" ? "BANDERA A CUADROS" : state.redFlag ? "BANDERA ROJA" : state.safetyCar ? `SAFETY CAR (${Math.ceil(state.scTimer)}s)` : state.vsc ? `VSC DELTA (${Math.ceil(state.scTimer)}s)` : "PISTA VERDE";
@@ -4972,9 +5505,10 @@
       if (ref.delta.textContent !== dTxt) ref.delta.textContent = dTxt;
       ref.delta.className = "t-delta " + (gained > 0 ? "up" : gained < 0 ? "down" : "");
       const fx = fxOf(c);
-      const tagTxt = fx === 3 ? "ACEITE" : fx === 2 ? "LENTO" : c.defendLeft > 0 ? "DEF" : c.fiaTimePenalty > 0 ? `+${Math.round(c.fiaTimePenalty)}s` : "";
+      const trickTag = c.smokeLeft > 0 ? CAOS_TRICK_TAGS.smoke : c.armorLeft > 0 ? CAOS_TRICK_TAGS.armor : c.magLeft > 0 ? CAOS_TRICK_TAGS.magnet : "";
+      const tagTxt = fx === 3 ? "ACEITE" : fx === 2 ? "LENTO" : c.defendLeft > 0 ? "DEF" : c.fiaTimePenalty > 0 ? `+${Math.round(c.fiaTimePenalty)}s` : trickTag;
       if (ref.tag.textContent !== tagTxt) ref.tag.textContent = tagTxt;
-      const tagCls = "t-tag" + (tagTxt ? "" : " hidden") + (fx === 3 ? " tg-oil" : fx === 2 ? " tg-limp" : c.defendLeft > 0 ? " tg-def" : " tg-pen");
+      const tagCls = "t-tag" + (tagTxt ? "" : " hidden") + (fx === 3 ? " tg-oil" : fx === 2 ? " tg-limp" : c.defendLeft > 0 || (trickTag && tagTxt === trickTag) ? " tg-def" : " tg-pen");
       if (ref.tag.className !== tagCls) ref.tag.className = tagCls;
       const drsCls = c.drsActive ? "pill-drs" : "pill-drs hidden";
       if (ref.drsPill.className !== drsCls) ref.drsPill.className = drsCls;
@@ -5584,6 +6118,132 @@
     }
   }
 
+  // CAOS effects on the 2D track. Screen positions of the cars on track, shared by both layers
+  function chaosScreenPos(state, w, h, rs) {
+    const screen = new Map();
+    for (const c of state.cars) {
+      if (c.retired || c.dnf || c.pitState !== "TRACK") continue;
+      const pt = sampleTrack(c.progress);
+      const [bx, by] = toScreen(pt.x, pt.y, w, h);
+      screen.set(c.id, { x: bx + pt.nx * c.lateral * rs, y: by + pt.ny * c.lateral * rs, ang: pt.angle, car: c });
+    }
+    return screen;
+  }
+
+  // Under the cars: cloud band with rain, smoke screen, armor ring, magnet line to the car ahead
+  function drawChaosFx(state, w, h, rs) {
+    const chaos = state && state.chaos;
+    if (!chaos || !state.cars) return;
+    if (!chaos.cloud && !state.cars.some((c) => c.smokeLeft > 0 || c.armorLeft > 0 || c.magLeft > 0)) return;
+    const now = performance.now();
+    const screen = chaosScreenPos(state, w, h, rs);
+    ctx.save();
+    const cloud = chaos.cloud;
+    if (cloud) {
+      const sec = Math.max(0, Math.min(2, cloud.sec | 0));
+      const u0 = sec / 3, u1 = (sec + 1) / 3;
+      ctx.lineCap = "round";
+      ctx.strokeStyle = "rgba(120, 175, 245, 0.38)";
+      ctx.lineWidth = 16 * rs;
+      ctx.beginPath();
+      for (let i = 0; i <= 40; i++) {
+        const pt = sampleTrack(u0 + (u1 - u0) * (i / 40));
+        const [x, y] = toScreen(pt.x, pt.y, w, h);
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+      ctx.strokeStyle = "rgba(190, 220, 255, 0.7)";
+      ctx.lineWidth = 1 * rs;
+      for (let k = 0; k < 18; k++) {
+        const t = (now * 0.0007 + k / 18) % 1;
+        const pt = sampleTrack(u0 + (u1 - u0) * ((k * 0.618) % 1));
+        const [bx, by] = toScreen(pt.x, pt.y, w, h);
+        const lat = (((k * 0.382) % 1) * 2 - 1) * 5;
+        const x = bx + pt.nx * lat * rs;
+        const y = by + pt.ny * lat * rs - (1 - t) * 12 * rs;
+        ctx.globalAlpha = t;
+        ctx.beginPath();
+        ctx.moveTo(x, y - 3 * rs);
+        ctx.lineTo(x, y);
+        ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
+    }
+    for (const s of screen.values()) {
+      const c = s.car;
+      if (c.smokeLeft > 0) {
+        const ca = Math.cos(s.ang), sa = Math.sin(s.ang);
+        for (let i = 0; i < 5; i++) {
+          const t = (now * 0.0011 + i / 5) % 1;
+          const d = (8 + t * 16) * rs;
+          const wob = Math.sin(i * 2.3 + now * 0.003) * 2.5 * rs;
+          const x = s.x - ca * d - sa * wob;
+          const y = s.y - sa * d + ca * wob;
+          ctx.fillStyle = `rgba(215, 220, 228, ${(0.42 * (1 - t)).toFixed(3)})`;
+          ctx.beginPath();
+          ctx.arc(x, y, (2.5 + t * 4.5) * rs, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+      if (c.armorLeft > 0) {
+        ctx.strokeStyle = "rgba(74, 163, 255, 0.85)";
+        ctx.lineWidth = 1.2 * rs;
+        ctx.beginPath();
+        ctx.ellipse(s.x, s.y, 13 * rs, 7.5 * rs, s.ang, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      if (c.magLeft > 0) {
+        let ahead = null;
+        let best = Infinity;
+        for (const o of screen.values()) {
+          const gap = o.car.progress - c.progress;
+          if (o.car !== c && gap > 0 && gap < best) {
+            best = gap;
+            ahead = o;
+          }
+        }
+        if (ahead) {
+          ctx.setLineDash([4 * rs, 3 * rs]);
+          ctx.strokeStyle = "rgba(170, 110, 255, 0.85)";
+          ctx.lineWidth = 1 * rs;
+          ctx.beginPath();
+          ctx.moveTo(s.x, s.y);
+          ctx.lineTo(ahead.x, ahead.y);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+      }
+    }
+    ctx.restore();
+  }
+
+  // Over the cars: red aim reticle on each car that is targeted
+  function drawAimReticles(state, w, h, rs) {
+    const chaos = state && state.chaos;
+    if (!chaos || !Array.isArray(chaos.aims) || !chaos.aims.length) return;
+    const screen = chaosScreenPos(state, w, h, rs);
+    ctx.save();
+    ctx.strokeStyle = "rgba(255, 50, 50, 0.95)";
+    ctx.lineWidth = 1.6 * rs;
+    for (const a of chaos.aims) {
+      const s = a && screen.get(a.to);
+      if (!s) continue;
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, 9 * rs, 0, Math.PI * 2);
+      ctx.moveTo(s.x, s.y - 5 * rs);
+      ctx.lineTo(s.x, s.y - 13 * rs);
+      ctx.moveTo(s.x, s.y + 5 * rs);
+      ctx.lineTo(s.x, s.y + 13 * rs);
+      ctx.moveTo(s.x - 5 * rs, s.y);
+      ctx.lineTo(s.x - 13 * rs, s.y);
+      ctx.moveTo(s.x + 5 * rs, s.y);
+      ctx.lineTo(s.x + 13 * rs, s.y);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
   function drawF1Car(sx, sy, angle, color, isPlayer, drsActive, isDnf, isWet, secondaryColor, fx, rs) {
     const now = performance.now();
     // Slipping cars wobble in yaw
@@ -5707,6 +6367,7 @@
     zoomIn();
     ctx.drawImage(staticTrackCanvas, 0, 0, w, h);
     drawOilSpots(w, h, rs);
+    drawChaosFx(state, w, h, rs);
     zoomOut();
 
     // Safety Car / VSC / Red Flag subtle perimeter pulse
@@ -5819,6 +6480,7 @@
           ctx.fillText(c.code, sx, sy - 12.5);
         }
       });
+      drawAimReticles(state, w, h, rs);
 
       // 2.5D expanding T-34 explosion fireballs
       if (state.explosions2D && state.explosions2D.length) {
@@ -6244,6 +6906,7 @@
 
   function sendStateSnap() {
     if (mpSession.role !== "host" || !window.FMNet2P || !FMNet2P.getState().connected || !state) return;
+    const gTeam = mpSession.mpMode === "coop" ? selectedTeamId : mpSession.guestTeamId;
     FMNet2P.send({
       type: "STATE_SNAP",
       n: ++snapSeq,
@@ -6264,7 +6927,14 @@
       gdec: FMRace.sanitizeDecision(state.dec.guest),
       pu: state.cars.filter((c) => c.isRemoteHuman && c.pu).map((c) => [c.id, c.pu.mode, c.retireQ ? 1 : 0, ...c.pu.h.map((x) => Math.round(x))]),
       rq: state.cars.filter((c) => c.isRemoteHuman && c.retireQ).map((c) => c.id),
-      gOil: state.oilUsed[mpSession.mpMode === "coop" ? selectedTeamId : mpSession.guestTeamId] ? 0 : 1,
+      ch: chaosOn() ? {
+        b: Math.floor(chaosBar(gTeam)),
+        u: state.chaos.uses[gTeam] || 0,
+        f: chaosFriend(gTeam) ? 1 : 0,
+        a: state.chaos.aims.map((a) => [a.from, a.to, +a.left.toFixed(2)]),
+        c: state.chaos.cloud ? [state.chaos.cloud.sec, +Math.max(0, state.chaos.cloud.until - state.raceTime).toFixed(2)] : null,
+        t: state.cars.filter((c) => c.isRemoteHuman).map((c) => [c.id, +(c.smokeLeft || 0).toFixed(2), +(c.armorLeft || 0).toFixed(2), +(c.magLeft || 0).toFixed(2), +(c.sabLeft || 0).toFixed(2)]),
+      } : null,
       oilN: Math.min(14, state.oil.length),
       oilP: state.oil.slice(0, 14).map((o) => [+(((o.prog % 1) + 1) % 1).toFixed(4), Math.round((o.lat || 0) * 10) / 10]),
       tail: !!state.tail,
@@ -6297,6 +6967,7 @@
         carFx(c),
         Math.round(c.fiaTimePenalty || 0),
         c.ersFlow || 0,
+        chaosBits(c),
       ]),
     });
   }
@@ -6577,6 +7248,7 @@
       if (state.phase === "FINISHED" && msg.phase !== "FINISHED") return;
       if (msg.n && msg.n <= (state._snapN || 0)) return; // older than a snapshot already applied
       if (msg.n) state._snapN = msg.n;
+      state._snapAt = performance.now();
 
       const prevPhase = state.phase;
       state.raceTime = msg.raceTime ?? state.raceTime;
@@ -6590,11 +7262,26 @@
       state._netSpeedMult = msg.speedMult ?? 1;
       if (typeof msg.guestT34Ammo === "number") mpSession.guestT34Ammo = msg.guestT34Ammo;
       state.dec = { host: null, guest: msg.gdec || null };
-      state.gOil = msg.gOil === 0 ? 0 : 1;
       state.oilN = msg.oilN || 0;
       state.oilP = msg.oilP || [];
       state.tail = !!msg.tail;
       state.hadRain = !!msg.hadRain;
+      // Chaos bar mirror: own team's bar and uses, aims and cloud; the *Left timers come from the bits and exact values
+      const scN = FMCaos.sanitizeNet(msg.ch);
+      const myCarN = state.cars.find((x) => x.isPlayer);
+      const myTeamN = myCarN ? myCarN.teamId : null;
+      if (scN && myTeamN) {
+        state.chaos = {
+          ...FMCaos.fresh(0),
+          bar: { [myTeamN]: scN.b },
+          uses: { [myTeamN]: scN.u },
+          friend: !!scN.f,
+          aims: scN.a.map(([from, to, left]) => ({ from, to, left, grace: 0 })),
+          cloud: scN.c ? { sec: Math.min(2, Math.max(0, Math.round(scN.c[0]))), until: state.raceTime + scN.c[1] } : null,
+        };
+      } else {
+        state.chaos = { ...FMCaos.fresh(0), friend: false };
+      }
       // Power unit: own cars keep the optimistic values for a moment after a command
       (msg.pu || []).forEach(([id, mode, , ...h]) => {
         const car = state.cars.find((c) => c.id === id);
@@ -6705,6 +7392,13 @@
         c.fx = fxCode | 0;
         c.fiaTimePenalty = fiaPen || 0;
         c.ersFlow = ersFlow || 0;
+        const cb = tuple[26] | 0;
+        c.smokeLeft = cb & 1 ? 0.01 : 0;
+        c.armorLeft = cb & 2 ? 0.01 : 0;
+        c.magLeft = cb & 4 ? 0.01 : 0;
+        c.sabLeft = cb & 8 ? 0.01 : 0;
+        c.pirCd = cb & 16 ? 0.01 : 0;
+        c.oilLive = !!(cb & 32);
 
         if (!c.isPlayer || !c._optimisticUntil || nowMs > c._optimisticUntil) {
           c.paceMode = paceMode;
@@ -6713,6 +7407,14 @@
           c.pitQueued = !!pitQueued;
           c.holdPosition = !!holdPosition;
         }
+      });
+      (scN ? scN.t : []).forEach(([id, sm, ar, mg, sb]) => {
+        const car = state.cars.find((x) => x.id === id);
+        if (!car) return;
+        car.smokeLeft = sm;
+        car.armorLeft = ar;
+        car.magLeft = mg;
+        car.sabLeft = sb;
       });
       _frameSorted = null;
     } else if (msg.type === "RADIO_SYNC") {
@@ -6732,7 +7434,7 @@
       }
     } else if (msg.type === "PLAYER_CMD" && mpSession.role === "host" && state) {
       const targetCar = state.cars.find((x) => x.id === msg.carId);
-      const known = ["pace", "ers", "nextTire", "box", "hold", "order", "t34", "rfTire", "defend", "oil", "dec", "engine", "retire", "qrisk", "qgo"].includes(msg.cmd);
+      const known = ["pace", "ers", "nextTire", "box", "hold", "order", "t34", "rfTire", "defend", "oil", "dec", "engine", "retire", "qrisk", "qgo", "trick"].includes(msg.cmd);
       if (targetCar && isRemoteHumanCar(targetCar) && known) {
         logCmd(targetCar, msg.cmd, msg.val, "guest_remote");
         applyPlayerCommand(targetCar, msg.cmd, msg.val);
@@ -7056,8 +7758,8 @@
   // ===== RACE CHECKPOINT (stored in the career save, so a reload resumes the GP) =====
   const CKPT_STATE_NUM = ["debris", "raceTime", "weather", "trackRubber", "scTimer", "scTotalDuration", "lastNeutralEndTime", "lastLoggedLap", "tailT"];
   const CKPT_STATE_BOOL = ["hadRain", "safetyCar", "vsc", "scUnlapped", "scUsed", "vscUsed", "redFlag", "redFlagUsed", "tail"];
-  const CKPT_NUM = ["boldness", "gridPos", "qualiScore", "progress", "lap", "lapStartTime", "lastLapTime", "bestLapTime", "tireLife", "tireHeat", "ers", "pitTimer", "pitStopDuration", "pitCount", "lateral", "targetLateral", "finishTime", "lettingPassTimer", "orderCooldown", "complainCooldown", "aiPitLap", "lastAiDecisionLap", "fiaTimePenalty", "aiT34Ammo", "morale", "pitEnterTime", "pitEnterPos", "pitEnterGap", "_lastLapSpeed", "_qualyTime", "_qS1", "_qS2", "_qS3", "_qRevealTick", "_qU1", "_qU2", "defendLeft", "defendCd", "slipLeft", "easeLeft", "limpLeft", "stuckT"];
-  const CKPT_BOOL = ["pitQueued", "wasPitOutLap", "doubleStacked", "pitBotched", "finished", "dnf", "dsq", "punctured", "warnedTire", "holdPosition", "evEng", "evLim", "retireQ", "retired", "_qErr"];
+  const CKPT_NUM = ["boldness", "gridPos", "qualiScore", "progress", "lap", "lapStartTime", "lastLapTime", "bestLapTime", "tireLife", "tireHeat", "ers", "pitTimer", "pitStopDuration", "pitCount", "lateral", "targetLateral", "finishTime", "lettingPassTimer", "orderCooldown", "complainCooldown", "aiPitLap", "lastAiDecisionLap", "fiaTimePenalty", "aiT34Ammo", "morale", "pitEnterTime", "pitEnterPos", "pitEnterGap", "_lastLapSpeed", "_qualyTime", "_qS1", "_qS2", "_qS3", "_qRevealTick", "_qU1", "_qU2", "defendLeft", "defendCd", "slipLeft", "easeLeft", "limpLeft", "stuckT", "smokeLeft", "armorLeft", "magLeft", "sabLeft", "pirCd", "defPress"];
+  const CKPT_BOOL = ["pitQueued", "wasPitOutLap", "doubleStacked", "pitBotched", "finished", "dnf", "dsq", "punctured", "warnedTire", "holdPosition", "evEng", "evLim", "retireQ", "retired", "_qErr", "sabKnow", "pirated", "_pitGood"];
   const CKPT_PHASES = ["LIGHTS", "QUALY", "RACING", "RED_FLAG"];
   const CKPT_PACE = ["normal", "push", "save"];
   const CKPT_ERS = ["attack", "harvest", "neutral"];
@@ -7110,7 +7812,7 @@
       dec: { host: state.dec.host ? FMRace.sanitizeDecision(state.dec.host) : null },
       decSeq: state.decSeq,
       decGap: { ...state.decGap },
-      oilUsed: Object.keys(state.oilUsed).filter((id) => state.cars.some((c) => c.teamId === id)),
+      chaos: JSON.parse(JSON.stringify(state.chaos)),
       oil: state.oil.map((o) => ({ ...o, hit: [...o.hit] })),
       cars,
     };
@@ -7211,7 +7913,8 @@
       const v = ckpt.decGap && ckpt.decGap[side];
       if (typeof v === "number" && Number.isFinite(v) && v >= 0) state.decGap[side] = Math.min(60, v);
     });
-    if (Array.isArray(ckpt.oilUsed)) ckpt.oilUsed.forEach((id) => { if (typeof id === "string" && state.cars.some((c) => c.teamId === id)) state.oilUsed[id] = true; });
+    const chaosS = FMCaos.sanitize(ckpt.chaos, [...new Set(state.cars.map((c) => c.teamId))], state.cars.map((c) => c.id));
+    if (chaosS) state.chaos = chaosS;
     state.oil = FMRace.sanitizeOil(ckpt.oil);
     // Cars missing from the checkpoint keep their rebuilt values and go last
     state.cars.forEach((c) => { if (!ordered.includes(c)) ordered.push(c); });
@@ -7603,6 +8306,27 @@
         c._sndFx = fxNow;
       }
     }
+    // CAOS one-shots: rising edge of smoke, armor and magnet on any car (max one sound per type per frame)
+    if (window.FMAudio && state && state.phase === "RACING" && state.cars) {
+      let sndSmk = false;
+      let sndArm = false;
+      let sndMag = false;
+      for (const c of state.cars) {
+        const smk = c.smokeLeft > 0;
+        const arm = c.armorLeft > 0;
+        const mag = c.magLeft > 0;
+        if (smk && !c._sndSmk && !sndSmk && typeof FMAudio.playSmoke === "function") { FMAudio.playSmoke(); sndSmk = true; }
+        if (arm && !c._sndArm && !sndArm && typeof FMAudio.playArmor === "function") { FMAudio.playArmor(); sndArm = true; }
+        if (mag && !c._sndMag && !sndMag && typeof FMAudio.playTrick === "function") { FMAudio.playTrick(); sndMag = true; }
+        c._sndSmk = smk;
+        c._sndArm = arm;
+        c._sndMag = mag;
+      }
+      const cloudOn = !!(state.chaos && state.chaos.cloud);
+      if (cloudOn && !state._sndCloud && typeof FMAudio.playAlert === "function") FMAudio.playAlert("rain");
+      state._sndCloud = cloudOn;
+    }
+    renderChaosAlert();
     const droneActive = !!(state && state.phase === "RACING" && !state.paused && effSpeed > 0 && setupModal.classList.contains("hidden") && resultsModal.classList.contains("hidden"));
     if (window.FMAudio) {
       if (typeof FMAudio.updateRaceAudio === "function") {

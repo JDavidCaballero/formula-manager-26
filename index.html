@@ -13,11 +13,11 @@
   <link rel="icon" type="image/svg+xml" href="icon.svg" />
   <meta name="theme-color" content="#0b0e15" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
-  <link rel="stylesheet" href="style.css?v=19" />
-  <link rel="stylesheet" href="menus.css?v=19" />
-  <link rel="stylesheet" href="race.css?v=19" />
-  <link rel="stylesheet" href="mobile.css?v=19" />
-  <script src="mobile.js?v=19"></script>
+  <link rel="stylesheet" href="style.css?v=20" />
+  <link rel="stylesheet" href="menus.css?v=20" />
+  <link rel="stylesheet" href="race.css?v=20" />
+  <link rel="stylesheet" href="mobile.css?v=20" />
+  <script src="mobile.js?v=20"></script>
 </head>
 <body>
   <!-- TOP BROADCAST BAR -->
@@ -105,6 +105,26 @@
       </div>
       <button type="button" class="race-skip-tail hidden" id="btn-skip-tail">Ver resultado</button>
       <div class="race-hint hidden" id="race-hint" aria-live="polite"></div>
+      <!-- AIM ALERT: a rival's T-34 is locked on one of your cars -->
+      <div id="caos-alert" class="caos-alert hidden" role="alert">
+        <strong class="caos-alert-title">🎯 ¡TE ESTÁN APUNTANDO!</strong>
+        <div class="caos-alert-line" id="caos-alert-line"></div>
+        <div class="caos-alert-bar" aria-hidden="true"><i id="caos-alert-fill"></i></div>
+        <div class="caos-alert-actions">
+          <button type="button" id="caos-alert-def">Defender</button>
+          <button type="button" id="caos-alert-armor">Blindaje · 35</button>
+          <button type="button" id="caos-alert-smoke">Humo · 35</button>
+        </div>
+      </div>
+      <!-- TRICKS SHEET: opened from the Trucos button of a car card -->
+      <div id="caos-sheet" class="caos-sheet hidden" role="dialog" aria-labelledby="caos-sheet-title">
+        <div class="caos-sheet-head">
+          <strong id="caos-sheet-title">Trucos</strong>
+          <button type="button" class="caos-sheet-x" id="caos-sheet-close" aria-label="Cerrar trucos">×</button>
+        </div>
+        <div class="caos-sheet-grid" id="caos-sheet-grid"></div>
+        <p class="caos-sheet-foot" id="caos-sheet-foot"></p>
+      </div>
       <!-- RADIO DECISION: the race waits for the answer (1 / 2); the race runs at 1x while open -->
       <div id="race-decision" class="rd hidden" role="alertdialog" aria-live="assertive" aria-labelledby="rd-title" aria-describedby="rd-text">
         <div class="rd-head"><span class="rd-kick">📻 RADIO</span><strong id="rd-title"></strong></div>
@@ -120,6 +140,7 @@
         <span><i class="leg-dot" style="background:#00e5a0"></i> Zona DRS</span>
         <span><i class="leg-dot" style="background:#ff9f1c"></i> Pit Lane</span>
         <span id="hud-oil" class="hud-oil hidden">🛢️ Aceite en pista <b id="hud-oil-n">0</b></span>
+        <span id="hud-cloud" class="hud-oil hidden">☁️ Nube en sector N</span>
         <span id="hud-fl" class="fl-pill hidden">⚡ VR: —</span>
       </div>
     </section>
@@ -517,19 +538,20 @@
 
   <div class="lb-toast" id="lb-toast" role="status" aria-live="polite"></div>
 
-  <script src="logger.js?v=19"></script>
+  <script src="logger.js?v=20"></script>
   <script src="vendor/three.min.js"></script>
   <script src="vendor/peerjs.min.js"></script>
-  <script src="data.js?v=19"></script>
-  <script src="audio.js?v=19"></script>
-  <script src="planner.js?v=19"></script>
-  <script src="view3d.js?v=19"></script>
-  <script src="net2p.js?v=19"></script>
-  <script src="rules.js?v=19"></script>
-  <script src="race.js?v=19"></script>
-  <script src="lobby-core.js?v=19"></script>
-  <script src="menus.js?v=19"></script>
-  <script src="lobby-ui.js?v=19"></script>
-  <script src="engine.js?v=19"></script>
+  <script src="data.js?v=20"></script>
+  <script src="audio.js?v=20"></script>
+  <script src="planner.js?v=20"></script>
+  <script src="view3d.js?v=20"></script>
+  <script src="net2p.js?v=20"></script>
+  <script src="rules.js?v=20"></script>
+  <script src="race.js?v=20"></script>
+  <script src="caos.js?v=20"></script>
+  <script src="lobby-core.js?v=20"></script>
+  <script src="menus.js?v=20"></script>
+  <script src="lobby-ui.js?v=20"></script>
+  <script src="engine.js?v=20"></script>
 </body>
 </html>
