@@ -194,9 +194,9 @@
     <section class="wiz-card-surface lb-card" id="lb-card-join" aria-labelledby="lb-join-h">
       <span class="wiz-eyebrow">INVITADO</span>
       <h3 id="lb-join-h">Unirse</h3>
-      <p class="lb-sub">Escribe el código de la sala del anfitrión (FM-XXXX).</p>
+      <p class="lb-sub">Escribe el código de la sala del anfitrión (FM-XXXXX-XXXXX).</p>
       <div class="lb-join-row">
-        <input type="text" id="mp-join-input" class="mt-input mp-code-input" maxlength="10" placeholder="FM-XXXX" autocomplete="off" spellcheck="false" aria-label="Código de la sala" />
+        <input type="text" id="mp-join-input" class="mt-input mp-code-input" maxlength="20" placeholder="FM-XXXXX-XXXXX" autocomplete="off" spellcheck="false" aria-label="Código de la sala" />
         <button type="button" class="btn-primary" id="btn-mp-join">🔗 Conectar</button>
       </div>
       <p class="lb-sub lb-join-msg" id="lb-join-msg" aria-live="polite" hidden></p>

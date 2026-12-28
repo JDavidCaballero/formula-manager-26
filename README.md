@@ -18,8 +18,8 @@ Simulador táctico de **Fórmula 1 (Temporada 2026)** con **Vista 3D WebGL (Thre
 ## 🌐 Cómo Jugar Online de 2 Jugadores (Mac ↔ Windows)
 
 1. Ambos abren el juego.
-2. **Jugador 1 (Anfitrión):** pulsa **`🌐 Multijugador 2J`**, elige el formato (**⚔️ Escuderías Rivales** o **🤝 Muro Cooperativo**), pulsa **`📡 Crear Sala Online`** y copia el código **`FM-XXXX`**.
-3. **Jugador 2 (Invitado):** pulsa **`🌐 Multijugador 2J`**, pega el código `FM-XXXX` y pulsa **`🔗 Conectar`**.
+2. **Jugador 1 (Anfitrión):** pulsa **`🌐 Multijugador 2J`**, elige el formato (**⚔️ Escuderías Rivales** o **🤝 Muro Cooperativo**), pulsa **`📡 Crear Sala Online`** y copia el código **`FM-XXXXX-XXXXX`**.
+3. **Jugador 2 (Invitado):** pulsa **`🌐 Multijugador 2J`**, pega el código `FM-XXXXX-XXXXX` y pulsa **`🔗 Conectar`**.
    - En *Escuderías Rivales*, cada uno puede competir con un equipo oficial o pulsar **`✨ Usar Mi My Team`** para meter **2 escuderías personalizadas a la vez (hasta 26 monoplazas en pista)**.
 4. El Anfitrión configura el GP / Modo y lanza la carrera sincronizada en vivo.
 

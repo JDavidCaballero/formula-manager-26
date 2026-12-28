@@ -113,10 +113,28 @@
       const raw = localStorage.getItem(MYTEAM_STORAGE_KEY);
       if (!raw) return null;
       const parsed = JSON.parse(raw);
-      return parsed && typeof parsed === "object" ? parsed : null;
+      if (!parsed || typeof parsed !== "object") return null;
+      return window.FMLobbyCore ? FMLobbyCore.sanitizeSavedMyTeam(parsed) : parsed;
     } catch (_) {
       return null;
     }
+  }
+
+  // Keeps only known fields of a saved game (guards against edited localStorage)
+  function sanitizeSavedGame(parsed, kind) {
+    if (!parsed || typeof parsed !== "object") return null;
+    const core = window.FMLobbyCore;
+    const raw = kind === "binotto" ? parsed.binotto : parsed.champ;
+    const teamId = typeof parsed.selectedTeamId === "string" && /^[A-Za-z0-9_\-]{1,40}$/.test(parsed.selectedTeamId)
+      ? parsed.selectedTeamId
+      : null;
+    const out = {
+      selectedTeamId: teamId,
+      myTeamConfig: core ? core.sanitizeSavedMyTeam(parsed.myTeamConfig) : parsed.myTeamConfig,
+      savedAt: typeof parsed.savedAt === "number" ? parsed.savedAt : 0,
+    };
+    out[kind === "binotto" ? "binotto" : "champ"] = core ? core.sanitizeCareer(raw, kind) : raw;
+    return out;
   }
 
   // Logs a My Team save/disable from the wizard (host or guest side)
@@ -219,7 +237,7 @@
     try {
       const raw = localStorage.getItem(BINOTTO_STORAGE_KEY);
       if (!raw) return null;
-      const data = JSON.parse(raw);
+      const data = sanitizeSavedGame(JSON.parse(raw), "binotto");
       if (!data || !data.binotto || !Number.isInteger(data.binotto.roundIdx)) return null;
       if (!Array.isArray(data.binotto.calendarIds) || data.binotto.calendarIds.length === 0) return null;
       if (data.binotto.roundIdx < 0 || data.binotto.roundIdx >= data.binotto.calendarIds.length) return null;
@@ -260,7 +278,7 @@
     try {
       const raw = localStorage.getItem(CHAMP_STORAGE_KEY);
       if (!raw) return null;
-      const data = JSON.parse(raw);
+      const data = sanitizeSavedGame(JSON.parse(raw), "championship");
       if (!data || !data.champ || !Number.isInteger(data.champ.roundIdx)) return null;
       if (data.champ.roundIdx < 0 || data.champ.roundIdx >= CIRCUITS.length) return null;
       if (!data.champ.driverPts || !data.champ.teamPts) return null;
@@ -4906,7 +4924,7 @@
     btnMyTeamSave.onclick = () => {
       if (!mtDraft || mtDraft.driverCodes.length !== 2) return;
       if (teamChangeBlocked()) return;
-      mtDraft.name = (mtNameInput && mtNameInput.value.trim()) || (editingGuestMyTeam ? "Guest GP" : "Andes Motorsport");
+      mtDraft.name = (mtNameInput && mtNameInput.value.replace(/[<>]/g, "").trim()) || (editingGuestMyTeam ? "Guest GP" : "Andes Motorsport");
       mtDraft.color = (mtColor1Input && mtColor1Input.value) || mtDraft.color || "#00e5a0";
       mtDraft.secondaryColor = (mtColor2Input && mtColor2Input.value) || mtDraft.secondaryColor || "#ffd166";
       mtDraft.enabled = true;
@@ -5797,6 +5815,10 @@
       lobbyToast("La sala 2J no está disponible en este navegador", "warn");
       return;
     }
+    if (!FMNet2P.isSupported()) {
+      lobbyToast("La sala 2J necesita abrir el juego por HTTPS o desde localhost", "warn");
+      return;
+    }
     if (mpSession.role !== "none") {
       lobbyToast("Ya estás en una sala", "warn");
       return;
@@ -5845,13 +5867,17 @@
       lobbyToast("La sala 2J no está disponible en este navegador", "warn");
       return;
     }
+    if (!FMNet2P.isSupported()) {
+      lobbyToast("La sala 2J necesita abrir el juego por HTTPS o desde localhost", "warn");
+      return;
+    }
     if (mpSession.role !== "none") {
       lobbyToast("Ya estás en una sala", "warn");
       return;
     }
-    const clean = String(raw || "").toUpperCase().replace(/^FM-/, "").replace(/[^A-Z0-9]/g, "");
-    if (clean.length !== 4) {
-      lobbyToast("El código de sala debe tener 4 caracteres", "warn");
+    const clean = FMNet2P.normalizeCode(raw);
+    if (!clean) {
+      lobbyToast("El código de sala debe tener 10 caracteres (FM-XXXXX-XXXXX)", "warn");
       return;
     }
     if (!confirmLeaveSoloRace()) return;
@@ -5865,7 +5891,7 @@
       log: lobbyLog,
       now: () => Date.now(),
     });
-    lobbyRoomCode = clean;
+    lobbyRoomCode = FMNet2P.formatCode(clean);
     FMNet2P.joinRoom(clean, onNetEvent);
     persistLobby();
     renderLobby();
@@ -6033,6 +6059,13 @@
       lobbyLine("⚠️ Conexión P2P cerrada");
     } else if (evt.type === "error") {
       lobbyLine("❌ " + (evt.message || "Error P2P"));
+    } else if (evt.type === "full_wait") {
+      const msg = "La sala tiene a otro jugador conectado; reintentando unos segundos…";
+      lobbyToast(msg, "warn");
+      lobbyLine(msg);
+    } else if (evt.type === "full") {
+      onLobbyChange("full");
+      return;
     } else if (evt.type === "data") {
       handleNetMessage(evt.payload);
     }
@@ -6050,6 +6083,8 @@
       return;
     }
     if (!window.FMLobbyCore || !window.FMNet2P) return;
+    data = FMLobbyCore.cleanSaved(data);
+    if (!data) return;
     if (data.role === "guest") {
       joinRoom(data.code);
       lobbyOpen();
@@ -6058,8 +6093,14 @@
     if (data.role !== "host") return;
 
     if (["single", "championship", "binotto"].indexOf(data.gameMode) !== -1) gameMode = data.gameMode;
-    binottoSeasonLen = Number(data.seasonLen) || binottoSeasonLen;
-    selectedTeamId = data.selectedTeamId || selectedTeamId;
+    if (data.champ) {
+      data.champ = FMLobbyCore.sanitizeCareer(data.champ, data.gameMode === "binotto" ? "binotto" : "championship");
+    }
+    const seasonLen = Number(data.seasonLen);
+    if (Number.isInteger(seasonLen) && seasonLen >= 1 && seasonLen <= 50) binottoSeasonLen = seasonLen;
+    if (typeof data.selectedTeamId === "string" && /^[A-Za-z0-9_\-]{1,40}$/.test(data.selectedTeamId)) {
+      selectedTeamId = data.selectedTeamId;
+    }
     const chkT34El = document.getElementById("chk-t34-mode");
     if (chkT34El) chkT34El.checked = !!data.t34;
     document.querySelectorAll("#mode-picks .m-btn").forEach((b) => b.classList.toggle("active", b.dataset.mode === gameMode));
@@ -6070,7 +6111,9 @@
       selectedCircuitIdx = gameMode === "single" ? Math.max(0, CIRCUITS.indexOf(cir)) : 0;
     }
     rebuildActiveTeamsGrid();
-    pendingForecast = data.pendingForecast || null;
+    const pf = data.pendingForecast;
+    pendingForecast = pf && typeof pf === "object" && Array.isArray(pf.forecast) && pf.forecast.length &&
+      Array.isArray(pf.actual) && pf.actual.length ? pf : null;
     createRoom(data.code, data);
 
     const stage = data.stage;

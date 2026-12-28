@@ -3170,9 +3170,10 @@ button:focus-visible,
   background: #070a10;
   border: 1px dashed rgba(0, 229, 160, 0.45);
   font-family: var(--font-mono);
-  font-size: 30px;
+  font-size: 22px;
   font-weight: 800;
-  letter-spacing: 6px;
+  letter-spacing: 2px;
+  white-space: nowrap;
   text-align: center;
   color: var(--green);
   user-select: all;

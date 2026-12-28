@@ -35,6 +35,6 @@ Si prefieres enviárselo directamente sin subirlo a ningún hosting:
 
 Una vez ambos tengan el juego abierto (por link web o por lanzador local):
 
-1. Uno de los dos hace clic en **`🌐 Multijugador 2J`** → **`📡 Crear Sala Online`** y copia el código de sala **`FM-XXXX`**.
+1. Uno de los dos hace clic en **`🌐 Multijugador 2J`** → **`📡 Crear Sala Online`** y copia el código de sala **`FM-XXXXX-XXXXX`**.
 2. El otro hace clic en **`🌐 Multijugador 2J`** → pega el código en **`🔗 Conectar a Sala`**.
 3. Cada uno elige una escudería o crea/carga su propio **My Team** (como rivales en la parrilla o en modo cooperativo) y pulsan para arrancar la **carrera sincronizada en 3D**.

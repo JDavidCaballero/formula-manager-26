@@ -1,4 +1,4 @@
-const CACHE_NAME = "fm26-cache-v6";
+const CACHE_NAME = "fm26-cache-v7";
 
 const CORE_ASSETS = [
   "./",
@@ -7,6 +7,7 @@ const CORE_ASSETS = [
   "./logger.js",
   "./data.js",
   "./audio.js",
+  "./audio-worklet.js",
   "./planner.js",
   "./view3d.js",
   "./net2p.js",
@@ -35,7 +36,8 @@ self.addEventListener("activate", (event) => {
       .then((keys) =>
         Promise.all(
           keys
-            .filter((key) => key !== CACHE_NAME)
+            // Only our own caches: the github.io origin may host other projects
+            .filter((key) => key.startsWith("fm26-cache-") && key !== CACHE_NAME)
             .map((key) => caches.delete(key))
         )
       )

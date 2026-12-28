@@ -186,6 +186,10 @@
     out = out.replace(/fm26-p2p-[A-Za-z0-9]{4}/gi, "fm26-p2p-****");
     out = out.replace(/fm26_[A-Za-z0-9]{4}_/gi, "fm26_****_");
     out = out.replace(/fm26\/v4\/[A-Za-z0-9]{4}\//gi, "fm26/v4/****/");
+    out = out.replace(/fm26\/v5\/[0-9a-f]{32}/gi, "fm26/v5/****");
+    out = out.replace(/fm26-[0-9a-f]{32}/gi, "fm26-****");
+    // Room codes: FM-XXXXX-XXXXX (dash and FM- optional); old 4-char codes kept for old logs
+    out = out.replace(/FM-?[A-Za-z0-9]{5}-?[A-Za-z0-9]{5}(?![A-Za-z0-9])/gi, "FM-****");
     out = out.replace(/FM-[A-Za-z0-9]{4}(?![A-Za-z0-9])/gi, "FM-****");
     if (secretRe) out = out.replace(secretRe, function (m, pre) {
       return pre + "****";
@@ -1964,10 +1968,15 @@
   }
   function learnCodes(net) {
     const s = netState(net);
-    const rc = typeof s.roomCode === "string" ? s.roomCode.replace(/^FM-/i, "").toUpperCase() : "";
-    if (/^[A-Z0-9]{4}$/.test(rc) && secretCodes.indexOf(rc) < 0) {
-      secretCodes.push(rc);
-      secretRe = new RegExp("(^|[^A-Za-z0-9])(" + secretCodes.join("|") + ")(?![A-Za-z0-9])", "gi");
+    // Learn only the raw 10-char code, as a pattern with an optional dash
+    let rc = typeof s.roomCode === "string" ? s.roomCode.toUpperCase().replace(/[^A-Z0-9]/g, "") : "";
+    if (rc.length === 12 && rc.indexOf("FM") === 0) rc = rc.slice(2);
+    if (/^[A-Z0-9]{10}$/.test(rc)) {
+      const pat = rc.slice(0, 5) + "-?" + rc.slice(5);
+      if (secretCodes.indexOf(pat) < 0) {
+        secretCodes.push(pat);
+        secretRe = new RegExp("(^|[^A-Za-z0-9])(" + secretCodes.join("|") + ")(?![A-Za-z0-9])", "gi");
+      }
     }
   }
   function netFields(type, p) {

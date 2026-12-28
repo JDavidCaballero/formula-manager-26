@@ -17,6 +17,16 @@
   const BANNED_KEYS = new Set(["__proto__", "constructor", "prototype"]);
   const GAME_MODES = ["single", "championship", "binotto"];
   const REJECT_REASONS = ["team_taken", "bad_team"];
+  const PHASES = ["LIGHTS", "QUALY", "RACING", "RED_FLAG", "FINISHED", "ABANDONED"];
+  const PIT_STATES = ["TRACK", "PIT_IN", "PIT_BOX", "PIT_OUT", "PIT", "BOX"];
+  const PACE_MODES = ["save", "normal", "push"];
+  const ERS_MODES = ["harvest", "neutral", "attack"];
+  const MP_MODES = ["rivals", "coop"];
+  const RADIO_TYPES = ["", "warn", "fl", "pit", "rain"];
+  const MAX_CARS = 30;
+  const MAX_WEATHER = 200;
+  const NET_LIMITS = Object.freeze({ depth: MAX_DEPTH, arr: MAX_ARR, text: MAX_TEXT });
+  const SAVED_LIMITS = Object.freeze({ depth: 14, arr: 5000, text: 2000 });
 
   // ===== primitives =====
   function isObj(v) {
@@ -37,6 +47,32 @@
 
   function numOrNull(v) {
     return typeof v === "number" && Number.isFinite(v) ? v : null;
+  }
+
+  // Finite number clamped to [min, max], else def.
+  function num(v, min, max, def) {
+    return typeof v === "number" && Number.isFinite(v) ? Math.min(max, Math.max(min, v)) : def;
+  }
+
+  // Same as num, truncated to an integer.
+  function int(v, min, max, def) {
+    const n = num(v, min, max, null);
+    return n === null ? def : Math.trunc(n);
+  }
+
+  function oneOf(v, list, def) {
+    return list.includes(v) ? v : def;
+  }
+
+  // Set o[k] to v, or delete the key when v is undefined.
+  function put(o, k, v) {
+    if (v === undefined) delete o[k];
+    else o[k] = v;
+    return o;
+  }
+
+  function boolOr(v) {
+    return typeof v === "boolean" ? v : undefined;
   }
 
   function cleanColor(v, fallback) {
@@ -62,25 +98,34 @@
 
   // Deep copy for anything that comes from the network. Drops dangerous keys and
   // non-finite numbers, strips control chars and angle brackets, caps size and depth.
-  function cleanDeep(v, depth = 0) {
+  function cleanTree(v, depth, lim) {
     if (v === null || v === undefined) return null;
     const t = typeof v;
-    if (t === "string") return stripCtl(v).slice(0, MAX_TEXT);
+    if (t === "string") return stripCtl(v).slice(0, lim.text);
     if (t === "number") return Number.isFinite(v) ? v : null;
     if (t === "boolean") return v;
-    if (t !== "object" || depth >= MAX_DEPTH) return null;
+    if (t !== "object" || depth >= lim.depth) return null;
     if (Array.isArray(v)) {
       const out = [];
-      const n = Math.min(v.length, MAX_ARR);
-      for (let i = 0; i < n; i++) out.push(cleanDeep(v[i], depth + 1));
+      const n = Math.min(v.length, lim.arr);
+      for (let i = 0; i < n; i++) out.push(cleanTree(v[i], depth + 1, lim));
       return out;
     }
     const out = {};
     for (const k of Object.keys(v)) {
       if (BANNED_KEYS.has(k) || /[\u0000-\u001f<>]/.test(k)) continue;
-      out[k] = cleanDeep(v[k], depth + 1);
+      out[k] = cleanTree(v[k], depth + 1, lim);
     }
     return out;
+  }
+
+  function cleanDeep(v, depth = 0) {
+    return cleanTree(v, depth, NET_LIMITS);
+  }
+
+  // Deep copy for data read back from localStorage / sessionStorage.
+  function cleanSaved(v) {
+    return cleanTree(v, 0, SAVED_LIMITS);
   }
 
   function clone(v) {
@@ -178,6 +223,75 @@
       engineId,
       driverCodes: picked,
     };
+  }
+
+  // Saved My Team config: always sanitized as a slot, keeps the saved enabled flag.
+  function sanitizeSavedMyTeam(cfg) {
+    if (!isObj(cfg)) return null;
+    const out = sanitizeMyTeam(Object.assign({}, cleanSaved(cfg), { enabled: true }), "myteam_p1");
+    if (!out) return null;
+    out.enabled = !!cfg.enabled;
+    return out;
+  }
+
+  // ===== Saved career (championship / binotto) =====
+  function cleanPoints(src) {
+    const out = {};
+    for (const k of Object.keys(src)) {
+      if (isId(k)) out[k] = typeof src[k] === "number" && Number.isFinite(src[k]) ? src[k] : 0;
+    }
+    return out;
+  }
+
+  function pair(a, lo, hi, def) {
+    return Array.isArray(a) && a.length === 2 ? [num(a[0], lo, hi, def), num(a[1], lo, hi, def)] : [def, def];
+  }
+
+  // Returns a cleaned copy of a saved career, or null when it is not usable.
+  function sanitizeCareer(c, kind) {
+    const out = cleanSaved(c);
+    if (!isObj(out) || !isInt(out.roundIdx) || !isObj(out.driverPts) || !isObj(out.teamPts)) return null;
+    out.driverPts = cleanPoints(out.driverPts);
+    out.teamPts = cleanPoints(out.teamPts);
+    if (kind === "championship") return out;
+    if (kind !== "binotto") return null;
+
+    const cal = Array.isArray(out.calendarIds) ? out.calendarIds.filter((id) => circuitExists(id)) : [];
+    if (!cal.length || out.roundIdx >= cal.length) return null;
+    out.calendarIds = cal;
+
+    if (!isObj(out.teamsDev)) return null;
+    const dev = {};
+    for (const k of Object.keys(out.teamsDev)) {
+      const e = out.teamsDev[k];
+      if (!isId(k) || !isObj(e)) continue;
+      const d = Object.assign({}, e);
+      for (const s of ["carPerf", "reliability", "pitSkill", "strategyIQ"]) {
+        if (s in d) d[s] = num(d[s], 0, 150, 0);
+      }
+      if ("greyPartId" in d) d.greyPartId = isId(d.greyPartId) ? d.greyPartId : null;
+      dev[k] = d;
+    }
+    out.teamsDev = dev;
+
+    // Defaults instead of rejecting: saves from older versions may lack these
+    out.season = int(out.season, 1, 1000, 1);
+    out.seasonLen = int(out.seasonLen, 1, 50, cal.length);
+    out.budgetM = num(out.budgetM, -1e4, 1e5, 0);
+    out.t34Ammo = int(out.t34Ammo, 0, 99, 0);
+
+    out.morale = pair(out.morale, 0, 100, 82);
+    out.carBonus = pair(out.carBonus, -150, 150, 0);
+    out.greyParts = Array.isArray(out.greyParts) ? out.greyParts.filter((id) => isId(id)).slice(0, 2) : [];
+
+    const rules = {};
+    if (!isObj(out.activeRules)) out.activeRules = {};
+    for (const k of Object.keys(out.activeRules)) {
+      if (typeof out.activeRules[k] === "boolean") rules[k] = out.activeRules[k];
+    }
+    out.activeRules = rules;
+    out.selectedSponsorId = isId(out.selectedSponsorId) ? out.selectedSponsorId : null;
+    return out;
   }
 
   // ===== Plans =====
@@ -320,33 +434,205 @@
     };
   }
 
+  // Plain text from the network: cleanDeep already stripped control chars and angle brackets.
+  function plain(v, max) {
+    return typeof v === "string" ? v.slice(0, max) : "";
+  }
+
+  function flag01(v) {
+    return v === 1 || v === true ? 1 : 0;
+  }
+
+  // null stays null (the engine sends null for "no team"), invalid ids are dropped.
+  function idOrNull(v) {
+    return v === null ? null : isId(v) ? v : undefined;
+  }
+
+  function sanitizeFastestLap(fl) {
+    if (!isObj(fl)) return null;
+    const code = cleanText(fl.code, 8);
+    const time = num(fl.time, 0, 3600, null);
+    return code && time !== null ? { code, time } : null;
+  }
+
+  // One car tuple from STATE_SNAP, normalised positionally (see sendStateSnap).
+  function sanitizeSnapCar(t) {
+    if (!Array.isArray(t) || !isId(t[0])) return null;
+    const progress = num(t[1], -5, 500, null);
+    if (progress === null) return null;
+    return [
+      t[0],
+      progress,
+      num(t[2], -200, 200, 0),
+      int(t[3], 0, 200, 1),
+      oneOf(t[4], TIRE_KEYS, "M"),
+      num(t[5], 0, 100, 0),
+      num(t[6], 0, 100, 0),
+      oneOf(t[7], PIT_STATES, "TRACK"),
+      num(t[8], 0, 600, 0),
+      int(t[9], 0, 99, 0),
+      flag01(t[10]),
+      flag01(t[11]),
+      cleanText(t[12], 60),
+      oneOf(t[13], PACE_MODES, "normal"),
+      oneOf(t[14], ERS_MODES, "neutral"),
+      oneOf(t[15], TIRE_KEYS, "M"),
+      flag01(t[16]),
+      flag01(t[17]),
+      num(t[18], 0, 600, 0),
+      num(t[19], 0, 10, 0),
+    ];
+  }
+
+  function sanitizeStateSnap(m) {
+    put(m, "ep", int(m.ep, 1, 1e15, undefined));
+    put(m, "raceTime", num(m.raceTime, 0, 36000, undefined));
+    put(m, "phase", oneOf(m.phase, PHASES, undefined));
+    put(m, "lightsStep", int(m.lightsStep, 0, 5, undefined));
+    put(m, "speedMult", num(m.speedMult, 0, 8, undefined));
+    put(m, "weather", num(m.weather, 0, 1, undefined));
+    put(m, "trackRubber", num(m.trackRubber, 0, 100, undefined));
+    put(m, "scTimer", num(m.scTimer, 0, 3600, undefined));
+    put(m, "guestT34Ammo", int(m.guestT34Ammo, 0, 99, undefined));
+    for (const k of ["paused", "safetyCar", "vsc", "redFlag"]) put(m, k, boolOr(m[k]));
+    put(m, "fastestLap", sanitizeFastestLap(m.fastestLap));
+    if (Array.isArray(m.cars)) m.cars = m.cars.map((t) => sanitizeSnapCar(t)).filter(Boolean).slice(0, MAX_CARS);
+    else put(m, "cars", undefined);
+    return m;
+  }
+
+  function sanitizeInitCar(c) {
+    const out = Object.assign({}, c);
+    out.color = cleanColor(c.color, "#888888");
+    out.secondaryColor = cleanColor(c.secondaryColor, null);
+    out.tire = oneOf(c.tire, TIRE_KEYS, "M");
+    out.nextTire = oneOf(c.nextTire, TIRE_KEYS, "M");
+    out.teamId = isId(c.teamId) ? c.teamId : null;
+    out.code = cleanText(c.code, 8);
+    out.name = cleanText(c.name, 40);
+    out.teamName = cleanText(c.teamName, 40);
+    for (const k of ["carPerf", "reliability", "pitSkill", "strategyIQ", "riskAppetite"]) out[k] = num(c[k], 0, 150, 0);
+    for (const k of ["paceStat", "racecraft", "tireMgmt", "ego", "experience", "morale"]) out[k] = num(c[k], 0, 150, 50);
+    out.driverIdx = int(c.driverIdx, 0, 1, 0);
+    out.num = int(c.num, 0, 999, 0);
+    out.gridPos = int(c.gridPos, 1, MAX_CARS, 1);
+    out.progress = num(c.progress, -5, 500, 0);
+    out.lateral = num(c.lateral, -200, 200, 0);
+    out.targetLateral = num(c.targetLateral, -200, 200, 0);
+    out.lap = int(c.lap, 0, 200, 1);
+    out.tireLife = num(c.tireLife, 0, 100, 100);
+    out.ers = num(c.ers, 0, 100, 0);
+    out.pitState = oneOf(c.pitState, PIT_STATES, "TRACK");
+    out.pitCount = int(c.pitCount, 0, 99, 0);
+    out.dnf = c.dnf === true;
+    out.dnfReason = cleanText(c.dnfReason, 60);
+    out._lastLapSpeed = num(c._lastLapSpeed, 0, 10, 0);
+    for (const k of ["_qualyTime", "_qS1", "_qS2", "_qS3"]) out[k] = num(c[k], 0, 36000, null);
+    out._qRevealTick = num(c._qRevealTick, 0, 1e6, 3);
+    for (const k of ["_qCls1", "_qCls2", "_qCls3"]) out[k] = oneOf(c[k], ["s-purple", "s-green", "s-yellow"], "s-yellow");
+    out.traits = Array.isArray(c.traits) ? c.traits.filter((t) => isId(t)) : [];
+    out.plan = isObj(c.plan) ? sanitizeOnePlan(c.plan, MAX_LAP_LOOSE, null) : null;
+    return out;
+  }
+
+  function sanitizeInitCars(arr) {
+    const seen = new Set();
+    const out = [];
+    for (const c of arr) {
+      if (out.length >= MAX_CARS) break;
+      if (!isObj(c) || !isId(c.id) || seen.has(c.id)) continue;
+      seen.add(c.id);
+      out.push(sanitizeInitCar(c));
+    }
+    return out;
+  }
+
+  function numArr(a) {
+    if (!Array.isArray(a) || a.length === 0) return null;
+    return a.slice(0, MAX_WEATHER).map((v) => num(v, 0, 1, 0));
+  }
+
+  // rebuilt from the fields buildWeatherCurve returns; null means the engine builds its own
+  function sanitizeWeatherPlan(wp) {
+    if (!isObj(wp)) return null;
+    const forecast = numArr(wp.forecast);
+    const actual = numArr(wp.actual);
+    if (!forecast || !actual) return null;
+    return {
+      willRain: wp.willRain === true,
+      startsWet: wp.startsWet === true,
+      startWeather: num(wp.startWeather, 0, 1, 0),
+      rainStartLap: num(wp.rainStartLap, -1, 1000, -1),
+      rainEndLap: num(wp.rainEndLap, -1, 1000, -1),
+      peakRain: num(wp.peakRain, 0, 1, 0),
+      actual,
+      forecast,
+      errSpread: num(wp.errSpread, 0, 1, 0),
+      accuracyPct: num(wp.accuracyPct, 0, 100, 0),
+      forecastPct: num(wp.forecastPct, 0, 100, 0),
+      summary: plain(wp.summary, 200),
+    };
+  }
+
   function sanitizeRaceStart(m) {
+    put(m, "syncEpoch", int(m.syncEpoch, 1, 1e15, undefined));
+    put(m, "raceTime", num(m.raceTime, 0, 36000, undefined));
+    put(m, "phase", oneOf(m.phase, PHASES, undefined));
+    put(m, "reverseTop8", boolOr(m.reverseTop8));
+    put(m, "t34Enabled", boolOr(m.t34Enabled));
+    put(m, "gameMode", oneOf(m.gameMode, GAME_MODES, "single"));
+    put(m, "mpMode", oneOf(m.mpMode, MP_MODES, "rivals"));
+    put(m, "guestT34Ammo", int(m.guestT34Ammo, 0, 99, 0));
+    put(m, "circuitId", idOrNull(m.circuitId));
+    put(m, "hostTeamId", idOrNull(m.hostTeamId));
+    put(m, "guestTeamId", idOrNull(m.guestTeamId));
     m.myTeamConfig = sanitizeMyTeam(m.myTeamConfig, "myteam_p1");
     m.guestMyTeamConfig = sanitizeMyTeam(m.guestMyTeamConfig, "myteam_p2");
-    for (const k of ["hostTeamId", "guestTeamId", "circuitId"]) {
-      if (!isId(m[k])) delete m[k];
-    }
-    if (Array.isArray(m.carsInit)) {
-      m.carsInit = m.carsInit
-        .filter((c) => isObj(c) && isId(c.id))
-        .map((c) => {
-          const out = Object.assign({}, c);
-          out.color = cleanColor(c.color, "#888888");
-          out.secondaryColor = cleanColor(c.secondaryColor, null);
-          out.tire = TIRE_KEYS.includes(c.tire) ? c.tire : "M";
-          out.nextTire = TIRE_KEYS.includes(c.nextTire) ? c.nextTire : "M";
-          out.teamId = isId(c.teamId) ? c.teamId : null;
-          out.code = cleanText(c.code, 8);
-          out.name = cleanText(c.name, 40);
-          out.teamName = cleanText(c.teamName, 40);
-          for (const k of ["_qCls1", "_qCls2", "_qCls3"]) {
-            out[k] = ["s-purple", "s-green", "s-yellow"].includes(c[k]) ? c[k] : "s-yellow";
-          }
-          out.traits = Array.isArray(c.traits) ? c.traits.filter((t) => isId(t)) : [];
-          out.plan = isObj(c.plan) ? sanitizeOnePlan(c.plan, MAX_LAP_LOOSE, null) : null;
-          return out;
-        });
-    }
+    put(m, "weatherPlan", sanitizeWeatherPlan(m.weatherPlan));
+    put(m, "fastestLap", sanitizeFastestLap(m.fastestLap));
+    if (Array.isArray(m.carsInit)) m.carsInit = sanitizeInitCars(m.carsInit);
+    else put(m, "carsInit", undefined);
+    return m;
+  }
+
+  function sanitizeRedFlagResume(m) {
+    if (!Array.isArray(m.cars)) return put(m, "cars", undefined);
+    m.cars = m.cars
+      .filter((c) => isObj(c) && isId(c.id))
+      .slice(0, MAX_CARS)
+      .map((c) => ({
+        id: c.id,
+        tire: oneOf(c.tire, TIRE_KEYS, "M"),
+        tireLife: num(c.tireLife, 0, 100, 100),
+        progress: num(c.progress, -5, 500, 0),
+        lateral: num(c.lateral, -200, 200, 0),
+        targetLateral: num(c.targetLateral, -200, 200, 0),
+        lap: int(c.lap, 0, 200, 1),
+      }));
+    return m;
+  }
+
+  function sanitizeFinishRow(r) {
+    if (!isObj(r) || !isId(r.id)) return null;
+    return {
+      id: r.id,
+      dnf: r.dnf === true,
+      dsq: r.dsq === true,
+      dnfReason: cleanText(r.dnfReason, 60),
+      finishTime: num(r.finishTime, 0, 36000, 0),
+      finished: r.finished === true,
+      pitCount: int(r.pitCount, 0, 99, 0),
+      dryCompoundPenalty: r.dryCompoundPenalty === true,
+      twoStopPenalty: r.twoStopPenalty === true,
+      fiaTimePenalty: num(r.fiaTimePenalty, 0, 3600, 0),
+    };
+  }
+
+  function sanitizeRaceFinish(m) {
+    put(m, "ep", int(m.ep, 1, 1e15, undefined));
+    put(m, "fastestLap", sanitizeFastestLap(m.fastestLap));
+    if (Array.isArray(m.results)) m.results = m.results.map((r) => sanitizeFinishRow(r)).filter(Boolean).slice(0, MAX_CARS);
+    else put(m, "results", undefined);
     return m;
   }
 
@@ -358,27 +644,54 @@
       case "RACE_START_SYNC":
         return sanitizeRaceStart(m);
       case "STATE_SNAP":
-        if (Array.isArray(m.cars)) {
-          m.cars = m.cars.map((c) => {
-            if (!Array.isArray(c)) return c;
-            const t = c.slice();
-            if (!TIRE_KEYS.includes(t[4])) t[4] = "M";
-            if (t.length > 15 && !TIRE_KEYS.includes(t[15])) t[15] = "M";
-            return t;
-          });
-        }
-        return m;
+        return sanitizeStateSnap(m);
       case "REDFLAG_RESUME_SYNC":
-        if (Array.isArray(m.cars)) {
-          m.cars = m.cars.map((c) => (isObj(c) ? Object.assign({}, c, { tire: TIRE_KEYS.includes(c.tire) ? c.tire : "M" }) : c));
-        }
-        return m;
+        return sanitizeRedFlagResume(m);
+      case "RACE_FINISH_SYNC":
+        return sanitizeRaceFinish(m);
+      case "RADIO_SYNC":
+        return {
+          type: "RADIO_SYNC",
+          tag: plain(m.tag, 60),
+          text: plain(m.text, 400),
+          msgType: oneOf(m.msgType, RADIO_TYPES, ""),
+        };
+      case "EXPLOSION_SYNC":
+        return {
+          type: "EXPLOSION_SYNC",
+          carId: isId(m.carId) ? m.carId : null,
+          progress: num(m.progress, -5, 500, 0),
+          lateral: num(m.lateral, -200, 200, 0),
+        };
+      case "PLAYER_CMD": {
+        const val = m.val === null || typeof m.val === "boolean" || (typeof m.val === "string" && isId(m.val)) ? m.val : null;
+        return {
+          type: "PLAYER_CMD",
+          carId: isId(m.carId) ? m.carId : "",
+          cmd: isId(m.cmd) ? m.cmd : "",
+          val,
+        };
+      }
+      case "NEED_FULL_SYNC":
+      case "LOBBY_REQ":
+      case "LOBBY_CLOSE":
+        return { type: m.type };
+      case "LOBBY_REACT":
+        return isId(m.id) && validReact(m.i) ? { type: m.type, id: m.id, i: m.i } : null;
+      case "LOBBY_FULL":
+      case "LOBBY_LEAVE": {
+        // gsid is optional, but a present value that is not an id is rejected
+        if (m.gsid !== null && m.gsid !== undefined && !isId(m.gsid)) return null;
+        const out = { type: m.type };
+        if (isId(m.gsid)) out.gsid = m.gsid;
+        return out;
+      }
       case "LOBBY_SNAP":
         return isId(m.lid) && isInt(m.ver) ? normSnap(m) : null;
       case "LOBBY_GUEST":
         return isId(m.gsid) && isInt(m.rev) ? normGuestMsg(m) : null;
       default:
-        return m;
+        return null;
     }
   }
 
@@ -1231,6 +1544,9 @@
     defaultPlans,
     publicForecast,
     sanitizeMessage,
+    sanitizeSavedMyTeam,
+    sanitizeCareer,
+    cleanSaved,
     createHost,
     createGuest,
   };
