@@ -742,6 +742,7 @@
       </div>
       <div class="plan-presets" role="group" aria-label="Planes de un clic">${presetHtml}</div>
       ${stintBarHtml(p, L)}
+      <p class="plan-warn">${esc(FMRace.planWarning(TIRES, stintsOf(p, L), (circuitOf(lastS && lastS.circuitId) || {}).wearFactor || 1))}</p>
       <div class="plan-stops">${stopsHtml}</div>
     </div>`;
   }

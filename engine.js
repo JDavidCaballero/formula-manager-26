@@ -1295,6 +1295,7 @@
         <div class="stint-bar">
           ${stints.map((s) => `<div class="stint-seg" style="flex:${s.len};background:${TIRES[s.tire].color}">${s.tire} (V${s.from}-${s.to})</div>`).join("")}
         </div>
+        <p class="plan-warn">${FMRace.planWarning(TIRES, stints, circuit.wearFactor)}</p>
         <div class="plan-stops" id="st-stops-${idx}"></div>
       `;
       planWrap.appendChild(card);
@@ -1960,7 +1961,7 @@
           holdPosition: false,
           orderCooldown: 0,
           complainCooldown: 0,
-          aiPitLap: tire === "S" ? softPit + Math.floor(Math.random() * 2) : medPit + Math.floor(Math.random() * 2),
+          aiPitLap: Math.min((tire === "S" ? softPit : medPit) + Math.floor(Math.random() * 2), Math.max(2, Math.floor(70 / (TIRES[tire].wearBase * cir.wearFactor)))),
           lastAiDecisionLap: 0,
           ...newCarFields(),
           pu: puSet ? { h: [...puSet.h], s: [...puSet.h], mode: "std" } : null,
@@ -3535,6 +3536,19 @@
     const dryWetMult = state.weather < 0.2 ? (c.tire === "W" ? 2.8 : c.tire === "I" ? 2.1 : 1) : 1;
     return (PACE_WEAR[mode] ?? 1) * traitMult * (c.wearMult || 1) * (1.12 - ((c.tireMgmt || 0) / 100) * 0.22) * dryWetMult;
   }
+  // Life a dry tire loses per lap for this car at normal pace
+  function tireWearPerLap(c, t) {
+    const traits = c.traits || [];
+    const traitMult = (traits.includes("tireWhisperer") ? 0.84 : 1) * (traits.includes("aggressive") ? 1.14 : 1);
+    return TIRES[t].wearBase * currentCircuit.wearFactor * traitMult * (c.wearMult || 1) * (1.12 - ((c.tireMgmt || 0) / 100) * 0.22);
+  }
+  // Softest dry compound that still has life after `laps`; the hardest one if none does
+  function dryTireFor(c, laps) {
+    const needsOther = c.usedCompounds.size < 2 && !state.hadRain;
+    const open = ["S", "M", "H"].filter((t) => !needsOther || !c.usedCompounds.has(t));
+    const fits = open.filter((t) => 100 - laps * tireWearPerLap(c, t) >= 12);
+    return fits[0] || open[open.length - 1];
+  }
   function tireLapsLeft(c) {
     return FMRace.lapsLeft(TIRES, c.tire, c.tireLife, currentCircuit.wearFactor, wearNow(c));
   }
@@ -4072,11 +4086,15 @@
         const weatherMismatch = (isWetTrack && c.tire !== "I" && c.tire !== "W") || (!isWetTrack && (c.tire === "I" || c.tire === "W"));
         const canEvalLap = c.progress > 0.55 && (weatherMismatch || c.lap >= 3);
         const allowLastLapPit = weatherMismatch || c.punctured;
-        if (!c.pitQueued && canEvalLap && (lapsRem >= 2 || (lapsRem >= 1 && allowLastLapPit)) && c.lap > c.lastAiDecisionLap && (((c.progress % 1) + 1) % 1) > 0.55) {
+        if (!c.pitQueued && canEvalLap && (lapsRem >= 2 || (lapsRem >= 1 && (allowLastLapPit || c.tireLife < 30))) && c.lap > c.lastAiDecisionLap && (((c.progress % 1) + 1) % 1) > 0.55) {
           c.lastAiDecisionLap = c.lap;
           const pitCostSec = state.safetyCar ? cir.pitNetLossEst * 0.54 : state.vsc ? cir.pitNetLossEst * 0.64 : cir.pitNetLossEst;
 
-          let idealTire = isWetTrack ? (isHeavyWet ? "W" : "I") : (lapsRem <= Math.ceil(cir.totalLaps * 0.35) && c.tire !== "S" ? "S" : (c.tire !== "M" ? "M" : "H"));
+          const lapsToFlag = Math.max(0, cir.totalLaps - c.progress);
+          let idealTire = isWetTrack ? (isHeavyWet ? "W" : "I") : dryTireFor(c, lapsToFlag);
+          if (!isWetTrack && idealTire !== "S" && Math.random() < ((100 - c.strategyIQ) / 100) * c.riskAppetite * 0.6) idealTire = idealTire === "H" ? "M" : "S";
+          // Would the current tire burst before the next chance to stop (or the flag)?
+          const wornOut = !isWetTrack && c.tireLife - tireWearPerLap(c, c.tire) * Math.min(1.5, lapsToFlag) < 9;
           const curT = TIRES[c.tire];
           const newT = TIRES[idealTire];
           const wBlend = state.weather >= WET_LIGHT ? Math.min(1, (state.weather - 0.2) / 0.45) : 0;
@@ -4108,6 +4126,9 @@
           if (perceivedGain > pitCostSec + 1.5) {
             shouldPit = true;
             callReason = estGainTotalSec > pitCostSec ? "optimal" : "blunder_early_pit";
+          } else if (wornOut) {
+            shouldPit = true;
+            callReason = "tire_wont_last";
           } else if (mustPit && lapsRem >= 2) {
             shouldPit = true;
             callReason = "scheduled_stop";
@@ -4122,7 +4143,7 @@
             if (!isWetTrack && nextLapForecast >= WET_LIGHT) idealTire = "I";
           }
 
-          if (shouldPit && !c.punctured && !(mustPit && lapsRem <= 2) && Math.random() < ((100 - c.strategyIQ) / 100) * 0.22) {
+          if (shouldPit && !c.punctured && !(mustPit && lapsRem <= 2) && Math.random() < ((100 - c.strategyIQ) / 100) * (wornOut ? 0.5 : 1) * 0.22) {
             shouldPit = false;
             logEvent("AI_STRATEGY_CALL", c.code, { team: c.teamName, decision: "STAY_OUT_BLUNDER", lapsRem, tire: c.tire, tireLife: Math.round(c.tireLife), estGainSec: Number(estGainTotalSec.toFixed(1)), pitCostSec: Number(pitCostSec.toFixed(1)) });
           } else if (shouldPit) {

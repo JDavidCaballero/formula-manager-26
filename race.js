@@ -91,6 +91,16 @@
     return hadRain || used.length > 1 || !used.includes("H") ? "H" : "M";
   }
 
+  // Warning for the first stint of a plan that is longer than its dry tire can last
+  function planWarning(tires, stints, wear) {
+    for (const s of stints) {
+      if (s.tire === "I" || s.tire === "W") continue;
+      const max = Math.floor(lapsLeft(tires, s.tire, 100, wear)) + 1;
+      if (s.len > max) return `⚠ ${tires[s.tire].name}: tramo de ${s.len} vueltas y aguanta unas ${max}. Riesgo de pinchazo.`;
+    }
+    return "";
+  }
+
   const PRESETS = { safe: ["M", "H"], balanced: ["S", "H"], push: ["S", "M", "S"] };
 
   // Splits L laps between the stints of a preset and returns the start tire and stops.
@@ -105,18 +115,22 @@
       }
       return { startTire, stops: [] };
     }
-    const lives = compounds.map((t) => lapsLeft(tires, t, 100, wear));
+    // add stops while the stints cannot cover the race distance
+    const plan = [...compounds];
+    const reach = () => plan.reduce((a, t) => a + lapsLeft(tires, t, 100, wear), 0);
+    while (plan.length < 4 && reach() < L + 1) plan.push("M");
+    const lives = plan.map((t) => lapsLeft(tires, t, 100, wear));
     const total = lives.reduce((a, b) => a + b, 0) || 1;
     const stops = [];
     let acc = 0;
     let prev = 1;
-    for (let i = 0; i < compounds.length - 1; i++) {
+    for (let i = 0; i < plan.length - 1; i++) {
       acc += lives[i];
       const lap = Math.min(L - 1, Math.max(prev + 1, Math.max(2, Math.round((L * acc) / total))));
-      stops.push({ lap, tire: compounds[i + 1] });
+      stops.push({ lap, tire: plan[i + 1] });
       prev = lap;
     }
-    return { startTire: compounds[0], stops };
+    return { startTire: plan[0], stops };
   }
 
   function decisionText(d, name) {
@@ -279,6 +293,7 @@
     lapsLeft,
     suggestTire,
     presetPlan,
+    planWarning,
     decisionText,
     sanitizeDecision,
     sanitizeOil,

@@ -470,3 +470,5 @@
   .d-tactics button, .ctrl-col .seg-group button { min-height: 22px; }
   .mini-weather-wrap { display: none; }
 }
+.plan-warn { margin: 0; font-size: 12px; color: #ffb020; }
+.plan-warn:empty { display: none; }
