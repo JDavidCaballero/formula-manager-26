@@ -51,6 +51,9 @@
   let wsRetryTimer = null;
   let wsPingTimer = null;
   let lastWsRxAt = 0;
+  let wsAttempts = 0; // WS connection attempts since last room start (log throttle)
+  let transportPendingFlips = 0; // TRANSPORT_CHANGE skipped since last logged one
+  let transportLogAt = 0; // ms timestamp of last logged TRANSPORT_CHANGE
 
   let heartbeatTimer = null;
   let eventCb = null;
@@ -103,6 +106,20 @@
         eventCb(evt);
       } catch (_) {}
     }
+  }
+
+  // Diagnostics for FMLog. Never include room code, topic, client id, peer id or sid.
+  function netLog(kind, data) {
+    try {
+      if (window.FMLog) window.FMLog.net(kind, data);
+    } catch (_) {}
+  }
+
+  // First 12 attempts are logged, then one every 20 (offline reconnect loop must not flood the log).
+  function wsLog(kind, data) {
+    try {
+      if (wsAttempts <= 12 || wsAttempts % 20 === 0) netLog(kind, data);
+    } catch (_) {}
   }
 
   function emitRoomCodeOnce() {
@@ -227,18 +244,22 @@
 
     closeWsRelay();
     const url = WSS_BROKERS[wsBrokerIdx % WSS_BROKERS.length];
+    wsAttempts++;
     let socket;
     try {
       socket = new window.WebSocket(url, "mqtt");
       socket.binaryType = "arraybuffer";
     } catch (_) {
+      wsLog("WS_ERROR", { broker: wsBrokerIdx % WSS_BROKERS.length });
       scheduleWsFailover();
       return;
     }
     ws = socket;
+    wsLog("WS_CONNECTING", { broker: wsBrokerIdx % WSS_BROKERS.length });
 
     const connectGuard = setTimeout(() => {
       if (ws === socket && !wsReady) {
+        wsLog("WS_TIMEOUT", { broker: wsBrokerIdx % WSS_BROKERS.length });
         scheduleWsFailover();
       }
     }, 4200);
@@ -287,6 +308,10 @@
             } catch (_) {}
           } else {
             clearTimeout(connectGuard);
+            wsLog("WS_REJECTED", {
+              broker: wsBrokerIdx % WSS_BROKERS.length,
+              code: pkt.length >= 2 ? pkt[1] : null,
+            });
             scheduleWsFailover();
             return;
           }
@@ -294,6 +319,8 @@
           // SUBACK — Relay ready!
           clearTimeout(connectGuard);
           wsReady = true;
+          wsAttempts = 0;
+          netLog("WS_READY", { broker: wsBrokerIdx % WSS_BROKERS.length });
           if (wsPingTimer) clearInterval(wsPingTimer);
           wsPingTimer = setInterval(() => {
             if (ws === socket && wsReady && socket.readyState === 1) {
@@ -315,18 +342,22 @@
             const rawJson = dec.decode(pkt.subarray(bodyStart));
             const env = JSON.parse(rawJson);
             handleIncomingEnvelope(env, "Relay");
-          } catch (_) {}
+          } catch (_) {
+            netLog("PARSE_ERROR", { len: pkt.length });
+          }
         }
       }
     };
 
     socket.onerror = () => {
       clearTimeout(connectGuard);
+      wsLog("WS_ERROR", { broker: wsBrokerIdx % WSS_BROKERS.length });
     };
 
-    socket.onclose = () => {
+    socket.onclose = (ev) => {
       clearTimeout(connectGuard);
       if (ws === socket && state.active) {
+        wsLog("WS_CLOSED", { broker: wsBrokerIdx % WSS_BROKERS.length, code: ev ? ev.code : null });
         wsReady = false;
         scheduleWsFailover();
       }
@@ -336,7 +367,9 @@
   function scheduleWsFailover() {
     if (!state.active) return;
     closeWsRelay();
+    const fromIdx = wsBrokerIdx % WSS_BROKERS.length;
     wsBrokerIdx = (wsBrokerIdx + 1) % WSS_BROKERS.length;
+    wsLog("WS_FAILOVER", { from: fromIdx, to: wsBrokerIdx });
     wsRetryTimer = setTimeout(() => {
       if (state.active && !wsReady) startWsRelay();
     }, 900);
@@ -378,6 +411,20 @@
   }
 
   function promoteConnected(via) {
+    if (state.transport !== via) {
+      const prevTransport = state.transport;
+      transportPendingFlips++;
+      const nowT = Date.now();
+      if (transportLogAt === 0 || nowT - transportLogAt >= 10000) {
+        netLog("TRANSPORT_CHANGE", {
+          from: prevTransport,
+          to: via,
+          flipsSinceLast: transportPendingFlips,
+        });
+        transportPendingFlips = 0;
+        transportLogAt = nowT;
+      }
+    }
     state.transport = via;
     if (!state.connected) {
       state.connected = true;
@@ -405,6 +452,7 @@
 
     if (raw.sid && raw.sid === localSid) return;
     const isNewRemoteSession = !!(raw.sid && remoteSid && remoteSid !== raw.sid);
+    if (isNewRemoteSession) netLog("NEW_REMOTE_SESSION", {});
     if (raw.sid && remoteSid !== raw.sid) {
       remoteSid = raw.sid;
     }
@@ -436,6 +484,7 @@
         promoteConnected(rtcAlive ? "P2P" : via);
       } else if (raw.sys === "BYE") {
         const wasConn = state.connected;
+        netLog("PEER_BYE", { wasConnected: wasConn });
         state.connected = false;
         state.transport = "none";
         if (wasConn) emit({ type: "disconnected", role: state.role });
@@ -465,6 +514,7 @@
         sendSysPacket("PING");
         const lastAnyRx = Math.max(lastRtcRxAt, lastWsRxAt);
         if (lastAnyRx > 0 && now - lastAnyRx > 12000) {
+          netLog("HEARTBEAT_TIMEOUT", { silentMs: now - lastAnyRx });
           state.connected = false;
           state.transport = "none";
           emit({ type: "disconnected", role: state.role });
@@ -491,6 +541,9 @@
     peer = null;
     lastRtcRxAt = 0;
     lastWsRxAt = 0;
+    wsAttempts = 0;
+    transportPendingFlips = 0;
+    transportLogAt = 0;
     remoteSid = "";
     txSeq = 0;
     codeEmitted = false;
@@ -504,6 +557,7 @@
       if (opened) return;
       opened = true;
       rtcReady = true;
+      netLog("RTC_OPEN", {});
       lastRtcRxAt = Date.now();
       sendSysPacket("HELLO");
       promoteConnected("P2P");
@@ -523,6 +577,7 @@
       }
       // Only mark disconnected if WSS Relay isn't actively carrying the session
       const wsAlive = wsReady && Date.now() - lastWsRxAt < 5000;
+      netLog("RTC_CLOSED", { relayAlive: wsAlive });
       if (wsAlive) {
         state.transport = "Relay";
       } else if (state.connected) {
@@ -533,6 +588,7 @@
     });
 
     dataConn.on("error", (err) => {
+      netLog("RTC_ERROR", { type: err && err.type });
       // Non-fatal if WSS Relay is available; only surface error if neither transport is ready
       if (!wsReady && !state.connected) {
         emit({
@@ -581,9 +637,11 @@
       try {
         peer = new window.Peer(peerId, ICE_OPTS);
         peer.on("open", () => {
+          netLog("RTC_SIGNALING_READY", { role: state.role });
           emitRoomCodeOnce();
         });
         peer.on("connection", (incoming) => {
+          netLog("RTC_INCOMING", {});
           if (conn && conn !== incoming) {
             try {
               conn.close();
@@ -593,6 +651,7 @@
           bindConnEvents(conn);
         });
         peer.on("error", (err) => {
+          netLog("PEER_ERROR", { type: err && err.type });
           if (!wsReady && !state.connected) {
             emit({
               type: "error",
@@ -648,6 +707,7 @@
         peer = new window.Peer(undefined, ICE_OPTS);
         peer.on("open", () => {
           if (!state.active) return;
+          netLog("RTC_SIGNALING_READY", { role: state.role });
           try {
             conn = peer.connect(targetPeerId, {
               reliable: true,
@@ -657,6 +717,7 @@
           } catch (_) {}
         });
         peer.on("error", (err) => {
+          netLog("PEER_ERROR", { type: err && err.type });
           if (!wsReady && !state.connected) {
             emit({
               type: "error",

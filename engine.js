@@ -1,6 +1,12 @@
 // Formula Manager 26 — Multi-Circuit Engine, Championship Mode, Dynamic Country Weather & Telemetry Logger
 
 (() => {
+  // Session logger bridge: logging must never break the game
+  function fmLog(method, ...args) {
+    try { if (window.FMLog && typeof FMLog[method] === "function") return FMLog[method](...args); } catch (_) {}
+    return undefined;
+  }
+
   // ===== SPLINE UTILS =====
   function catmullRom(p0, p1, p2, p3, t) {
     const t2 = t * t, t3 = t2 * t;
@@ -110,10 +116,21 @@
     }
   }
 
+  // Logs a My Team save/disable from the wizard (host or guest side)
+  function logMyTeamEvent(type, cfg) {
+    fmLog("event", type, null, {
+      forGuest: !!editingGuestMyTeam,
+      engineId: cfg ? cfg.engineId ?? null : null,
+      driverCodes: cfg && Array.isArray(cfg.driverCodes) ? [...cfg.driverCodes] : null,
+    });
+  }
+
   function saveMyTeamConfig() {
     try {
       localStorage.setItem(MYTEAM_STORAGE_KEY, JSON.stringify(myTeamConfig));
-    } catch (_) {}
+    } catch (e) {
+      fmLog("anomaly", "SAVE_FAILED", "saveMyTeamConfig: " + (e && e.name), { severity: "error" });
+    }
   }
 
   let myTeamConfig = loadMyTeamConfig() || {
@@ -164,6 +181,18 @@
     return TEAMS.find((t) => t.id === tid) || TEAMS[0];
   }
 
+  // Game saves win over logs: on a full storage, drop old logs one at a time and retry
+  function saveGameData(key, value) {
+    for (;;) {
+      try {
+        localStorage.setItem(key, value);
+        return;
+      } catch (e) {
+        if (!fmLog("freeStorage")) throw e;
+      }
+    }
+  }
+
   function saveBinottoState(roundOverride = null) {
     if (!binotto || !binotto.active) return;
     try {
@@ -171,13 +200,15 @@
         ...binotto,
         roundIdx: roundOverride !== null ? roundOverride : binotto.roundIdx,
       };
-      localStorage.setItem(BINOTTO_STORAGE_KEY, JSON.stringify({
+      saveGameData(BINOTTO_STORAGE_KEY, JSON.stringify({
         binotto: copy,
         selectedTeamId,
         myTeamConfig: JSON.parse(JSON.stringify(myTeamConfig)),
         savedAt: Date.now(),
       }));
-    } catch (_) {}
+    } catch (e) {
+      fmLog("anomaly", "SAVE_FAILED", "saveBinottoState: " + (e && e.name), { severity: "error" });
+    }
   }
 
   function loadBinottoState() {
@@ -210,13 +241,15 @@
         ...champ,
         roundIdx: roundOverride !== null ? roundOverride : champ.roundIdx,
       };
-      localStorage.setItem(CHAMP_STORAGE_KEY, JSON.stringify({
+      saveGameData(CHAMP_STORAGE_KEY, JSON.stringify({
         champ: champCopy,
         selectedTeamId,
         myTeamConfig: JSON.parse(JSON.stringify(myTeamConfig)),
         savedAt: Date.now(),
       }));
-    } catch (_) {}
+    } catch (e) {
+      fmLog("anomaly", "SAVE_FAILED", "saveChampionshipState: " + (e && e.name), { severity: "error" });
+    }
   }
 
   function loadChampionshipState() {
@@ -630,6 +663,7 @@
     };
     champ = binotto;
     binottoInitMeta = { teamId: selectedTeamId, seasonLen: binottoSeasonLen, t34Enabled: binotto.t34Enabled };
+    fmLog("event", "BINOTTO_CAREER_INIT", null, { teamId: selectedTeamId, seasonLen: binottoSeasonLen, t34Enabled: binotto.t34Enabled });
     syncTeamsFromMode();
     updateBinottoTopbarHUD();
   }
@@ -702,6 +736,7 @@
         `;
         card.onclick = () => {
           binotto.selectedSponsorId = sp.id;
+          fmLog("event", "SPONSOR_SELECTED", null, { id: sp.id });
           renderBinottoPreGpBar();
           if (wizContinueChamp) saveBinottoState();
         };
@@ -808,6 +843,7 @@
         saveMyTeamConfig();
       }
       champ = saved.champ;
+      fmLog("event", "CHAMPIONSHIP_RESUMED", null, { round: saved.champ.roundIdx + 1 });
       binotto = null;
       binottoInitMeta = null;
       selectedTeamId = saved.selectedTeamId || selectedTeamId;
@@ -837,6 +873,7 @@
       }
       binotto = saved.binotto;
       binotto.active = true;
+      fmLog("event", "CAREER_RESUMED", null, { round: binotto.roundIdx + 1, season: binotto.season, budgetM: binotto.budgetM });
       champ = binotto;
       selectedTeamId = saved.selectedTeamId || selectedTeamId;
       binottoSeasonLen = binotto.seasonLen || binotto.calendarIds.length || 12;
@@ -856,6 +893,8 @@
   }
 
   function openSetup(continueChamp = false) {
+    if (logSessionReady) fmLog("endSession", continueChamp ? "next_round" : "back_to_menu");
+    logSessionReady = true;
     if (lightsInterval) { clearInterval(lightsInterval); lightsInterval = null; }
     if (lightsTimeout) { clearTimeout(lightsTimeout); lightsTimeout = null; }
     clearQualyTimers();
@@ -1208,6 +1247,7 @@
     }
     if (gameMode === "championship" && !champ) {
       resetChampionship();
+      fmLog("event", "CHAMPIONSHIP_START", null, { teamId: selectedTeamId, rounds: CIRCUITS.length });
     } else if (gameMode === "binotto") {
       if (!binotto) initBinottoCareer();
       champ = binotto;
@@ -1384,6 +1424,7 @@
       btn.onclick = () => {
         if (!canBuy) return;
         const act = btn.dataset.fac;
+        const facBudgetBefore = binotto.budgetM;
         if (act === "morale-0" || act === "morale-1") {
           const i = act.endsWith("0") ? 0 : 1;
           if (binotto.budgetM < 0.5 || binotto.morale[i] >= 100) return;
@@ -1447,6 +1488,7 @@
           binotto.budgetM = +(binotto.budgetM - 1.5).toFixed(2);
           binotto.t34Ammo = Math.min(2, binotto.t34Ammo + 1);
         }
+        logFactoryAction(act, facBudgetBefore);
         syncTeamsFromMode();
         saveBinottoState();
         updateBinottoTopbarHUD();
@@ -1476,6 +1518,7 @@
     if (binotto._wccPaidSeason !== binotto.season) {
       binotto._wccPaidSeason = binotto.season;
       binotto.budgetM = +(binotto.budgetM + wccPrize).toFixed(2);
+      fmLog("event", "WCC_PRIZE", null, { amountM: wccPrize, pos: wccIdx + 1 });
       saveBinottoState();
     }
     updateBinottoTopbarHUD();
@@ -1551,6 +1594,7 @@
           }
         });
         binotto.activeRules = nextRules;
+        fmLog("event", "FIA_VOTE_RESULT", null, { activeRules: { ...nextRules }, season: binotto.season });
         if (nextRules.underdogSub) {
           binotto.budgetM = +(binotto.budgetM + 3.5).toFixed(2);
         }
@@ -1744,35 +1788,14 @@
 
   // ===== LOG EXPORTER =====
   function exportRaceLog() {
-    if (!state || !state.log) return;
-    const payload = {
-      exportedAt: new Date().toISOString(),
-      circuit: { id: currentCircuit.id, name: currentCircuit.name, totalLaps: currentCircuit.totalLaps, pitNetLossEst: currentCircuit.pitNetLossEst },
-      gameMode,
-      playerTeam: selectedTeamId,
-      weatherPlan: state.weatherPlan,
-      finalState: {
-        raceTime: Number(state.raceTime.toFixed(2)),
-        phase: state.phase,
-        weather: Number(state.weather.toFixed(3)),
-        fastestLap: state.fastestLap,
-      },
-      events: state.log.events,
-      lapSnapshots: state.log.lapSnapshots,
-    };
-    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    const ts = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
-    a.href = url;
-    a.download = `fm26_${currentCircuit.id}_log_${ts}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-    addRadio("📋 LOG", `Log exportado (${state.log.events.length} eventos, ${state.log.lapSnapshots.length} vueltas).`);
+    const file = fmLog("export");
+    addRadio("📋 LOG", file ? "Log exportado." : "No se pudo exportar el log.", file ? "" : "warn");
   }
   window.exportRaceLog = exportRaceLog;
-  document.getElementById("btn-export-log").onclick = exportRaceLog;
-  document.getElementById("btn-export-log-end").onclick = exportRaceLog;
+  document.getElementById("btn-export-log").onclick = () => fmLog("openPanel");
+  const btnWizLogs = document.getElementById("btn-wiz-logs");
+  if (btnWizLogs) btnWizLogs.onclick = () => fmLog("openPanel");
+  document.getElementById("btn-export-log-end").onclick = () => exportRaceLog();
 
   // Results tab switching (Table vs Lap Chart)
   document.querySelectorAll(".results-tabs .rtab").forEach((btn) => {
@@ -1847,6 +1870,8 @@
     state.vsc = false;
     state.lastNeutralEndTime = state.raceTime;
     state.phase = "LIGHTS";
+    logEvent("RED_FLAG_RESTART", null, { tires: state.cars.map((c) => ({ code: c.code, tire: c.tire })) });
+    fmLog("rebase", "red_flag");
     redflagModal.classList.add("hidden");
     addRadio("🚦 RELANZAMIENTO", "Todos cambian neumáticos gratis bajo Bandera Roja. ¡Relanzamiento desde parrilla!", "warn");
     buildDriverCards();
@@ -2038,12 +2063,8 @@
     };
     _frameSorted = null;
 
-    logEvent("RACE_START", null, {
-      circuit: cir.id,
-      playerTeam: selectedTeamId,
-      weatherPlan: wp,
-      grid: cars.map((c, i) => ({ pos: i + 1, code: c.code, team: c.teamName, tire: c.tire })),
-    });
+    startLogSession();
+    logEvent("SESSION_START", null, { speed: speedMult, circuit: cir.id, mode: gameMode, cars: cars.length });
 
     addRadio(cir.flag, `Parrilla en ${cir.name} (${cir.totalLaps}v · 25%). Pronóstico: ${wp.summary} (${wp.forecastPct}%).`);
     if (window.FMView3D) FMView3D.resetCars();
@@ -2207,6 +2228,7 @@
         reverseTop8: revTop8,
         grid: cars.map((c, i) => ({ pos: i + 1, code: c.code, time: Number(c._qualyTime.toFixed(3)) })),
       });
+      fmLog("updateRace", { grid: logGridRows(cars) });
 
       buildDriverCards();
       updateTimingUI();
@@ -2270,17 +2292,24 @@
     }, 480);
   }
 
+  // Session logger: FMLog reads this context (race time, leader lap, phase) when it appends an event
+  fmLog("setContext", () => (state && state.cars.length ? {
+    t: Number(state.raceTime.toFixed(2)),
+    lap: Math.max(1, Math.min(currentCircuit.totalLaps, Math.floor(Math.max(0, getLeaderProgress())) + 1)),
+    phase: state.phase,
+  } : null));
+  let logSessionReady = false; // the first openSetup() at startup must not end a session
+
   function logEvent(type, driver, data = {}) {
-    if (!state || !state.log) return;
-    const lap = Math.max(1, Math.min(currentCircuit.totalLaps, Math.floor(Math.max(0, getLeaderProgress())) + 1));
-    state.log.events.push({ t: Number(state.raceTime.toFixed(2)), lap, type, driver: driver || null, ...data });
+    if (!state) return;
+    fmLog("event", type, driver || null, data);
   }
 
   function recordLapSnapshot(lapNum) {
     if (!state || !state.log) return;
     const sorted = getSortedCars();
     const leader = sorted[0];
-    state.log.lapSnapshots.push({
+    const snap = {
       lap: lapNum,
       t: Number(state.raceTime.toFixed(2)),
       weather: Number(state.weather.toFixed(3)),
@@ -2299,10 +2328,197 @@
         pitCount: c.pitCount,
         dnf: c.dnf,
       })),
-    });
+    };
+    state.log.lapSnapshots.push(snap);
+    fmLog("lapSnapshot", snap);
+  }
+
+  // ===== SESSION LOGGER HOOKS (FMLog) =====
+  // Never throw: every helper below is wrapped or only reads guarded state.
+  const fmTickViewObj = { state: null, sorted: [], circuitId: null, totalLaps: 0, baseLapSec: 0, pitTransitSec: 0, speed: 1, isGuest: false, menuOpen: false };
+
+  function logGridRows(cars) {
+    return (cars || []).slice().sort((a, b) => (a.gridPos || 0) - (b.gridPos || 0)).map((c) => ({
+      pos: c.gridPos,
+      code: c.code,
+      team: c.teamName,
+      tire: c.tire,
+      qualyTimeSec: Number.isFinite(c._qualyTime) ? Number(c._qualyTime.toFixed(3)) : null,
+    }));
+  }
+
+  function rejectCmd(c, cmd, reason) {
+    if (!state || !c) return undefined;
+    logEvent("COMMAND_REJECTED", c.code, { cmd, reason });
+    return undefined;
+  }
+
+  function logCmd(c, cmd, val, source) {
+    if (!state || !c) return;
+    logEvent("PLAYER_COMMAND", c.code, { cmd, val, source });
+  }
+
+  function logFactoryAction(act, budgetBefore) {
+    try {
+      if (!binotto) return;
+      fmLog("event", "FACTORY_ACTION", null, {
+        action: act,
+        budgetBefore,
+        budgetAfter: binotto.budgetM,
+        morale: Array.isArray(binotto.morale) ? [...binotto.morale] : null,
+        carBonus: Array.isArray(binotto.carBonus) ? [...binotto.carBonus] : null,
+        greyParts: Array.isArray(binotto.greyParts) ? [...binotto.greyParts] : null,
+        t34Ammo: binotto.t34Ammo,
+      });
+    } catch (e) {
+      fmLog("anomaly", "LOGGER_HOOK_FAILED", "logFactoryAction: " + (e && e.message), { severity: "error" });
+    }
+  }
+
+  // Captures the race setup once per race session (host and guest). Called after state is built.
+  function startLogSession() {
+    try {
+      if (!state) return;
+      const cir = currentCircuit;
+      const isGuest = mpSession.role === "guest";
+      // A guest does not know the host's career: its local champ/binotto are leftovers and must not be reported
+      const isBin = !isGuest && !!(gameMode === "binotto" && binotto && binotto.active);
+      const liveChamp = isGuest ? null : champ;
+      const activeCal = getActiveCalendarCircuits();
+      const localTeam = getLocalTeam();
+      const hostTeam = TEAMS.find((t) => t.id === selectedTeamId) || null;
+      const myTeamInfo = (id) => {
+        const t = TEAMS.find((x) => x.id === id);
+        return t && state.cars.some((c) => c.teamId === id)
+          ? { name: t.name, engineName: t.engineName ?? null, driverCodes: t.drivers.map((d) => d.code) }
+          : null;
+      };
+      const championship = liveChamp ? {
+        before: { driverPts: { ...liveChamp.driverPts }, teamPts: { ...liveChamp.teamPts } },
+      } : null;
+      fmLog("startRace", {
+        race: {
+          circuit: {
+            id: cir.id, name: cir.name, gpName: cir.gpName, country: cir.country ?? null,
+            totalLaps: cir.totalLaps, baseLapSec: cir.baseLapSec, pitNetLossEst: cir.pitNetLossEst, scChance: cir.scChance ?? null,
+          },
+          mode: gameMode,
+          modeLabel: gameMode === "binotto" ? "Modo Mattia Binotto" : (gameMode === "championship" ? "Campeonato Mundial" : "Carrera Única"),
+          round: liveChamp ? liveChamp.roundIdx + 1 : null,
+          roundsTotal: liveChamp ? activeCal.length : null,
+          season: isBin ? binotto.season : null,
+          localTeam: localTeam ? { id: localTeam.id, name: localTeam.name } : null,
+          hostTeam: hostTeam ? { id: hostTeam.id, name: hostTeam.name } : null,
+          playerDrivers: state.cars.filter((c) => c.isPlayer).map((c) => c.code),
+          distanceLabel: "25%",
+          carsCount: state.cars.length,
+          activeRules: isBin && binotto.activeRules ? { ...binotto.activeRules } : null,
+          t34Enabled: isGuest ? !!mpSession.t34EnabledNet : !!(isBin && binotto.t34Enabled),
+          myTeam: localTeam && String(localTeam.id).startsWith("myteam_") ? myTeamInfo(localTeam.id) : null,
+          hostMyTeam: mpSession.role === "none" ? null : myTeamInfo("myteam_p1"),
+          guestMyTeam: mpSession.role === "none" ? null : myTeamInfo("myteam_p2"),
+          syncEpoch: state.syncEpoch,
+          multiplayer: mpSession.role === "none" ? null : { role: mpSession.role, mpMode: mpSession.mpMode, guestTeamId: mpSession.mpMode === "coop" ? null : mpSession.guestTeamId },
+        },
+        entries: state.cars.map((c) => ({
+          code: c.code, name: c.name, num: c.num ?? null, team: c.teamName, teamId: c.teamId,
+          isPlayer: !!c.isPlayer, isRemoteHuman: !!c.isRemoteHuman,
+          carPerf: c.carPerf, reliability: c.reliability, plan: c.plan || null,
+        })),
+        grid: logGridRows(state.cars),
+        weatherPlan: state.weatherPlan,
+        championship,
+      });
+    } catch (e) {
+      fmLog("anomaly", "LOGGER_HOOK_FAILED", "startLogSession: " + (e && e.message), { severity: "error" });
+    }
+  }
+
+  // Records the classification when the results modal opens (host and guest). Never throws.
+  function finishLogSession(sorted) {
+    try {
+      if (!state || !sorted || !sorted.length) return;
+      // Points mirror the results modal (local state); only the reported fields are nulled for a guest
+      const isGuest = mpSession.role === "guest";
+      const isBinLocal = !!(gameMode === "binotto" && binotto && binotto.active);
+      const isBin = !isGuest && isBinLocal;
+      const activeCal = getActiveCalendarCircuits();
+      const isFinalChampRace = !!(champ && champ.roundIdx >= activeCal.length - 1);
+      const isDoubleFinale = !!(isBinLocal && binotto.activeRules && binotto.activeRules.doubleFinale && isFinalChampRace);
+      const mult = isDoubleFinale ? 2 : 1;
+      const leader = sorted[0];
+      const round3 = (v) => (Number.isFinite(v) ? Number(v.toFixed(3)) : null);
+      const fl = state.fastestLap;
+      const results = sorted.map((c, i) => {
+        let pts = c.dnf ? 0 : (POINTS_SYSTEM[i] || 0);
+        const flBonus = !c.dnf && i < 10 && !!fl && fl.code === c.code;
+        if (flBonus) pts += 1;
+        pts *= mult;
+        const penalties = [];
+        if (c.dryCompoundPenalty) penalties.push({ type: "DRY_2_COMPOUNDS", sec: 15 });
+        if (c.twoStopPenalty) penalties.push({ type: "TWO_STOPS_DRY", sec: 20 });
+        if (c.fiaTimePenalty > 0) penalties.push({ type: "FIA_TIME", sec: c.fiaTimePenalty });
+        return {
+          pos: i + 1,
+          driver: c.code,
+          name: c.name,
+          team: c.teamName,
+          teamId: c.teamId,
+          isPlayer: !!c.isPlayer,
+          gridPos: c.gridPos,
+          finishTimeSec: c.dnf ? null : round3(c.finishTime),
+          gapSec: c.dnf ? null : round3(c.finishTime - leader.finishTime),
+          status: c.dsq ? "DSQ" : (c.dnf ? "DNF" : "FIN"),
+          dnfReason: c.dnfReason || null,
+          simulatedFinish: isGuest ? null : !!c._simFinish,
+          pits: c.pitCount,
+          compounds: isGuest ? null : (c.usedCompounds ? [...c.usedCompounds] : []),
+          bestLapSec: round3(c.bestLapTime),
+          penalties,
+          points: pts,
+        };
+      });
+      fmLog("finishRace", {
+        results,
+        fastestLap: fl && fl.code ? { driver: fl.code, timeSec: round3(fl.time) } : null,
+        championship: !isGuest && champ ? {
+          after: { driverPts: { ...champ.driverPts }, teamPts: { ...champ.teamPts } },
+          round: champ.roundIdx + 1,
+        } : null,
+        economy: isBin ? {
+          ...(lastBinottoPostRace || {}),
+          budgetM: binotto.budgetM,
+          morale: Array.isArray(binotto.morale) ? [...binotto.morale] : null,
+        } : null,
+      });
+    } catch (e) {
+      fmLog("anomaly", "LOGGER_HOOK_FAILED", "finishLogSession: " + (e && e.message), { severity: "error" });
+    }
+  }
+
+  // Tick view for FMLog: one reused object, read-only for the logger.
+  function fmTickView(speed, isGuest) {
+    const v = fmTickViewObj;
+    try {
+      v.state = state;
+      v.sorted = state && state.cars && state.cars.length ? getSortedCars() : [];
+      v.speed = speed;
+      v.isGuest = !!isGuest;
+      v.menuOpen = !!(setupModal && !setupModal.classList.contains("hidden"));
+      v.circuitId = currentCircuit.id;
+      v.totalLaps = currentCircuit.totalLaps;
+      v.baseLapSec = currentCircuit.baseLapSec;
+      v.pitTransitSec = currentCircuit.pitTransitSec;
+    } catch (_) {
+      v.sorted = [];
+    }
+    return v;
   }
 
   function addRadio(tag, text, type = "", fromNet = false) {
+    if (state && (!fromNet || mpSession.role === "guest")) {
+      logEvent("RADIO", null, { tag: String(tag), text: String(text).replace(/<[^>]*>/g, ""), level: type || "" });
+    }
     const lapNum = state ? Math.max(1, Math.min(currentCircuit.totalLaps, Math.floor(getLeaderProgress()) + 1)) : 1;
     const cleanTag = tag.replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, "").trim() || "RADIO";
     const div = document.createElement("div");
@@ -2356,6 +2572,7 @@
         for (let i = 1; i <= 5; i++) document.getElementById(`light-${i}`).classList.remove("on");
         lightsText.textContent = `¡SALIDA EN ${currentCircuit.name.split(" ")[0].toUpperCase()}!`;
         state.phase = "RACING";
+        logEvent("RACE_GREEN", null, {});
         if (window.FMAudio) FMAudio.playLightsOut();
         addRadio("🚦", `¡SE APAGAN LOS SEMÁFOROS! ¡Arranca el ${currentCircuit.gpName}!`);
         lightsTimeout = setTimeout(() => {
@@ -2390,14 +2607,16 @@
   }
 
   function executeTeamOrder(c) {
-    if (!state || state.phase !== "RACING" || c.dnf || c.finished || c.pitState !== "TRACK") return;
+    if (!state || state.phase !== "RACING" || c.dnf || c.finished || c.pitState !== "TRACK") {
+      return rejectCmd(c, "order", state && state.phase !== "RACING" ? "not_racing" : "car_unavailable");
+    }
     const mate = state.cars.find((x) => x.teamId === c.teamId && x !== c && !x.dnf && !x.finished);
-    if (!mate) return;
+    if (!mate) return rejectCmd(c, "order", "no_teammate");
     if (mate.progress >= c.progress) {
       addRadio("ORDEN " + c.code, `"Ya está delante de mí, jefe."`);
       return;
     }
-    if (c.orderCooldown > 0) return;
+    if (c.orderCooldown > 0) return rejectCmd(c, "order", "cooldown");
     const gapSec = (c.progress - mate.progress) * currentCircuit.baseLapSec;
     if (gapSec > 6.5) {
       addRadio("ORDEN " + c.code, `"Está a ${gapSec.toFixed(1)}s atrás, todavía no me alcanza."`);
@@ -2447,21 +2666,23 @@
   }
 
   function executeT34Order(c) {
-    if (!state || state.phase !== "RACING" || state.safetyCar || state.vsc || !binotto || !binotto.t34Enabled) return;
-    if (c.dnf || c.finished || c.pitState !== "TRACK") return;
+    if (!state || state.phase !== "RACING" || state.safetyCar || state.vsc || !binotto || !binotto.t34Enabled) return rejectCmd(c, "t34", "t34_unavailable");
+    if (c.dnf || c.finished || c.pitState !== "TRACK") return rejectCmd(c, "t34", "car_unavailable");
     const isGuestShooter = isRemoteHumanCar(c) && mpSession.mpMode === "rivals";
     if (isGuestShooter) {
-      if (mpSession.guestT34Ammo <= 0) return;
+      if (mpSession.guestT34Ammo <= 0) return rejectCmd(c, "t34", "no_ammo");
     } else if (c.teamId !== selectedTeamId || binotto.t34Ammo <= 0) {
-      return;
+      return rejectCmd(c, "t34", "no_ammo_or_not_host_team");
     }
     const order = getSortedCars();
     const idx = order.indexOf(c);
     const target = idx > 0 ? order[idx - 1] : null;
-    if (!target || target.dnf || target.pitState !== "TRACK") return;
+    if (!target || target.dnf || target.pitState !== "TRACK") return rejectCmd(c, "t34", "no_target");
     const gapSec = (target.progress - c.progress) * currentCircuit.baseLapSec;
     if (gapSec > 0 && gapSec <= 1.25) {
       fireT34Cannon(c, target);
+    } else {
+      rejectCmd(c, "t34", "out_of_range");
     }
   }
 
@@ -2473,6 +2694,7 @@
       boxBtn.classList.toggle("queued", c.pitQueued);
       boxBtn.textContent = c.pitQueued ? `BOX (${c.nextTire}) ✓` : "BOXES";
     }
+    logEvent("BOX_ORDER", c.code, { queued: !!c.pitQueued, nextTire: c.nextTire });
     if (c.pitQueued) addRadio("📻 " + c.code, `"Box esta vuelta, montamos ${TIRES[c.nextTire].name}."`, "pit");
     else addRadio("📻 " + c.code, `"¡Quédate afuera! Parada cancelada."`);
   }
@@ -2559,6 +2781,7 @@
         b.onclick = () => {
           const grp = b.parentElement;
           const val = b.dataset.val;
+          logCmd(c, grp.dataset.kind, val, mpSession.role === "guest" ? "guest_local" : "local");
           if (grp.dataset.kind === "pace") {
             c.paceMode = val;
             sendGuestPlayerCmd(c, "pace", val);
@@ -2573,6 +2796,7 @@
 
       card.querySelectorAll(".tire-pick button").forEach((b) => {
         b.onclick = () => {
+          logCmd(c, "nextTire", b.dataset.tire, mpSession.role === "guest" ? "guest_local" : "local");
           c.nextTire = b.dataset.tire;
           b.parentElement.querySelectorAll("button").forEach((x) => x.className = "");
           b.className = `sel-${c.nextTire}`;
@@ -2584,6 +2808,7 @@
       const holdBtn = document.getElementById(`hold-${c.id}`);
       holdBtn.onclick = () => {
         if (!state || c.dnf || c.finished) return;
+        logCmd(c, "hold", !c.holdPosition, mpSession.role === "guest" ? "guest_local" : "local");
         if (mpSession.role === "guest") {
           c.holdPosition = !c.holdPosition;
           holdBtn.classList.toggle("active", c.holdPosition);
@@ -2598,6 +2823,7 @@
       const orderBtn = document.getElementById(`order-${c.id}`);
       orderBtn.onclick = () => {
         if (!state || state.phase !== "RACING" || c.dnf || c.finished || c.pitState !== "TRACK") return;
+        logCmd(c, "order", true, mpSession.role === "guest" ? "guest_local" : "local");
         if (mpSession.role === "guest") {
           sendGuestPlayerCmd(c, "order", true);
           return;
@@ -2608,6 +2834,7 @@
       const t34Btn = document.getElementById(`t34-${c.id}`);
       if (t34Btn) {
         t34Btn.onclick = () => {
+          logCmd(c, "t34", true, mpSession.role === "guest" ? "guest_local" : "local");
           if (mpSession.role === "guest") {
             sendGuestPlayerCmd(c, "t34", true);
             return;
@@ -2620,6 +2847,7 @@
       boxBtn.disabled = c.dnf || c.finished;
       boxBtn.onclick = () => {
         if (c.dnf || c.finished || c.pitState !== "TRACK") return;
+        logCmd(c, "box", !c.pitQueued, mpSession.role === "guest" ? "guest_local" : "local");
         if (mpSession.role === "guest") {
           c.pitQueued = !c.pitQueued;
           boxBtn.classList.toggle("queued", c.pitQueued);
@@ -2954,6 +3182,7 @@
           });
           _frameSorted = null;
           logEvent("LAPPED_CARS_UNLAPPED", null, { count: lapped.length, drivers: lapped.map((x) => x.code) });
+          fmLog("rebase", "unlapped");
           addRadio("FIA", `Dirección de Carrera autoriza a ${lapped.length} auto(s) doblados a desdoblarse antes del relanzamiento.`, "pit");
         }
       }
@@ -3038,19 +3267,22 @@
             const gapAfter = Number(((leaderNow - c.progress) * cir.baseLapSec).toFixed(2));
             const netLoss = Number((gapAfter - (c.pitEnterGap || 0)).toFixed(2));
             _frameSorted = null;
+            const posAfterPit = getSortedCars().indexOf(c) + 1;
             logEvent("PIT_EXIT", c.code, {
               totalPitElapsedSec: Number(totalElapsed.toFixed(2)),
               gapBeforeSec: c.pitEnterGap || 0,
               gapAfterSec: gapAfter,
               netTimeLostSec: netLoss,
               posBefore: c.pitEnterPos,
-              posAfter: getSortedCars().indexOf(c) + 1,
+              posAfter: posAfterPit,
             });
+            fmLog("lapTime", { driver: c.code, lap: curLapInt, timeSec: null, viaPit: true, tire: c.tire, tireLife: Math.round(c.tireLife), pos: posAfterPit });
             if (curLapInt >= cir.totalLaps) {
               c.progress = cir.totalLaps;
               c.finished = true;
               c.finishTime = state.raceTime;
               const finishPos = state.cars.filter((x) => x.finished).length;
+              logEvent("CAR_FINISHED", c.code, { pos: finishPos, finishTimeSec: Number(c.finishTime.toFixed(3)) });
               if (finishPos === 1) {
                 addRadio("🏁 VICTORIA", `¡${c.name} (${c.teamName}) gana el ${cir.gpName}!`, "fl");
               }
@@ -3351,11 +3583,13 @@
         const completedLap = Math.floor(c.progress);
         const lapTime = state.raceTime - c.lapStartTime;
         c.lapStartTime = state.raceTime;
-        if (!c.wasPitOutLap && completedLap >= 2 && lapTime > cir.baseLapSec * 0.65 && lapTime < cir.baseLapSec * 1.45) {
+        const lapValid = !c.wasPitOutLap && completedLap >= 2 && lapTime > cir.baseLapSec * 0.65 && lapTime < cir.baseLapSec * 1.45;
+        if (lapValid) {
           c.lastLapTime = lapTime;
           if (lapTime < c.bestLapTime) c.bestLapTime = lapTime;
           if (lapTime < state.fastestLap.time) {
             state.fastestLap = { code: c.code, time: lapTime };
+            logEvent("FASTEST_LAP", c.code, { timeSec: Number(lapTime.toFixed(3)), lap: completedLap });
             elFL.textContent = `⚡ VR: ${c.code} ${formatTime(lapTime)}`;
             elFL.classList.remove("hidden");
             addRadio("⚡ VUELTA RÁPIDA", `${c.name} marca ${formatTime(lapTime)}!`, "fl");
@@ -3363,11 +3597,13 @@
         }
         c.wasPitOutLap = false;
         c.lap = Math.min(cir.totalLaps, completedLap + 1);
+        fmLog("lapTime", { driver: c.code, lap: completedLap, timeSec: Number(lapTime.toFixed(3)), tire: c.tire, tireLife: Math.round(c.tireLife), pos: rank + 1, valid: lapValid, restart: lapTime < cir.baseLapSec * 0.2 || undefined });
 
         if (completedLap >= cir.totalLaps) {
           c.finished = true;
           c.finishTime = state.raceTime;
           const finishPos = state.cars.filter((x) => x.finished).length;
+          logEvent("CAR_FINISHED", c.code, { pos: finishPos, finishTimeSec: Number(c.finishTime.toFixed(3)) });
           if (finishPos === 1) {
             addRadio("🏁 VICTORIA", `¡${c.name} (${c.teamName}) gana el ${cir.gpName}!`, "fl");
           }
@@ -3422,6 +3658,8 @@
         c.finishTime = Math.max(prevFinish + 0.08, projected);
         prevFinish = c.finishTime;
         c.finished = true;
+        c._simFinish = true;
+        logEvent("CAR_FINISHED", c.code, { simulated: true, finishTimeSec: Number(c.finishTime.toFixed(3)) });
       });
 
       // Mandatory 2-compound FIA rule in dry races (+15s penalty if < 2 compounds used)
@@ -3790,6 +4028,7 @@
   }
 
   function showResultsModal(sorted) {
+    finishLogSession(sorted);
     const cir = currentCircuit;
     const leaderTime = sorted[0].finishTime;
     const activeCal = getActiveCalendarCircuits();
@@ -4565,6 +4804,7 @@
   if (btnMyTeamDisable) {
     btnMyTeamDisable.onclick = () => {
       if (editingGuestMyTeam) {
+        logMyTeamEvent("MYTEAM_DISABLED", null);
         guestMyTeamConfig = null;
         if (mpSession.guestTeamId === "myteam_p2") {
           mpSession.guestTeamId = BASE_TEAMS.find((t) => t.id !== selectedTeamId)?.id || "mclaren";
@@ -4579,6 +4819,7 @@
         }
       } else {
         myTeamConfig.enabled = false;
+        logMyTeamEvent("MYTEAM_DISABLED", null);
         saveMyTeamConfig();
         if (selectedTeamId === "myteam_p1") selectedTeamId = "ferrari";
         rebuildActiveTeamsGrid();
@@ -4605,6 +4846,7 @@
       if (editingGuestMyTeam) {
         guestMyTeamConfig = JSON.parse(JSON.stringify(mtDraft));
         guestMyTeamConfig.id = "myteam_p2";
+        logMyTeamEvent("MYTEAM_SAVED", guestMyTeamConfig);
         mpSession.guestTeamId = "myteam_p2";
         rebuildActiveTeamsGrid();
         refreshGuestTeamSelect();
@@ -4619,6 +4861,7 @@
       } else {
         myTeamConfig = JSON.parse(JSON.stringify(mtDraft));
         myTeamConfig.id = "myteam_p1";
+        logMyTeamEvent("MYTEAM_SAVED", myTeamConfig);
         saveMyTeamConfig();
         rebuildActiveTeamsGrid();
         selectedTeamId = "myteam_p1";
@@ -4904,6 +5147,12 @@
     } else if (msg.type === "NEED_FULL_SYNC" && mpSession.role === "host") {
       syncActiveSessionToGuestIfRunning();
     } else if (msg.type === "RACE_START_SYNC") {
+      const prevSync = state ? { epoch: state.syncEpoch, phase: state.phase, raceTime: state.raceTime } : null;
+      // Resync only when the logger still has a race session open; otherwise (menu, or a finished race resent) open/skip accordingly.
+      // Fallback when FMLog.isRaceActive is missing: previous phase is not FINISHED.
+      const logHasRaceFn = !!(window.FMLog && typeof FMLog.isRaceActive === "function");
+      const logRaceActive = logHasRaceFn ? fmLog("isRaceActive") === true : !!(prevSync && prevSync.phase !== "FINISHED");
+      const isResync = !!(prevSync && prevSync.epoch === msg.syncEpoch && logRaceActive);
       clearQualyTimers();
       if (lightsInterval) { clearInterval(lightsInterval); lightsInterval = null; }
       if (lightsTimeout) { clearTimeout(lightsTimeout); lightsTimeout = null; }
@@ -5013,6 +5262,14 @@
         explosions2D: [],
         log: { events: [], lapSnapshots: [] },
       };
+      if (isResync) {
+        fmLog("rebase", "resync");
+        logEvent("NET_RESYNC", null, { phase: prevSync.phase, raceTime: prevSync.raceTime });
+        fmLog("updateRace", { grid: logGridRows(state.cars) });
+      } else {
+        startLogSession();
+        logEvent("SESSION_START", null, { speed: speedMult, circuit: cir.id, mode: gameMode, cars: cars.length });
+      }
       if (state.fastestLap && state.fastestLap.code && Number.isFinite(state.fastestLap.time)) {
         elFL.textContent = `⚡ VR: ${state.fastestLap.code} ${formatTime(state.fastestLap.time)}`;
         elFL.classList.remove("hidden");
@@ -5046,6 +5303,7 @@
       state.safetyCar = false;
       state.vsc = false;
       state.phase = "LIGHTS";
+      fmLog("rebase", "red_flag");
       if (redflagModal) redflagModal.classList.add("hidden");
       buildDriverCards();
       showLightsSequence();
@@ -5106,6 +5364,7 @@
           }
           lightsText.textContent = `¡SALIDA EN ${currentCircuit.name.split(" ")[0].toUpperCase()}!`;
           state.phase = "RACING";
+          logEvent("RACE_GREEN", null, { derived: true });
           if (state.raceTime < 1.5) {
             if (window.FMAudio) FMAudio.playLightsOut();
             lightsTimeout = setTimeout(() => {
@@ -5176,8 +5435,15 @@
       }
     } else if (msg.type === "PLAYER_CMD" && mpSession.role === "host" && state) {
       const targetCar = state.cars.find((x) => x.id === msg.carId);
-      if (targetCar && isRemoteHumanCar(targetCar)) {
+      const known = ["pace", "ers", "nextTire", "box", "hold", "order", "t34"].includes(msg.cmd);
+      if (targetCar && isRemoteHumanCar(targetCar) && known) {
+        logCmd(targetCar, msg.cmd, msg.val, "guest_remote");
         applyPlayerCommand(targetCar, msg.cmd, msg.val);
+      } else {
+        logEvent("COMMAND_REJECTED", targetCar ? targetCar.code : null, {
+          cmd: msg.cmd, carId: msg.carId, source: "guest_remote",
+          reason: !targetCar ? "unknown_car" : !known ? "unknown_command" : "not_guest_car",
+        });
       }
     } else if (msg.type === "RACE_FINISH_SYNC" && state) {
       state.phase = "FINISHED";
@@ -5440,6 +5706,7 @@
         updateTimingUI();
       }
     }
+    fmLog("tick", fmTickView(effSpeed, isGuest));
     requestAnimationFrame(loop);
   }
 
@@ -5454,6 +5721,7 @@
       stepSimulation(0.1);
       lastTs = 0;
       sendStateSnap();
+      fmLog("tick", fmTickView(speedMult, false));
     } else if (state.phase === "LIGHTS" || state.phase === "RED_FLAG") {
       sendStateSnap();
     }
@@ -5463,6 +5731,7 @@
   updateMpBadges();
   resizeCanvas();
   setViewMode(window.THREE && window.FMView3D ? "3d" : "2d");
+  if (window.FMNet2P) fmLog("attachNet", window.FMNet2P);
   openSetup(false);
   requestAnimationFrame(loop);
 })();
