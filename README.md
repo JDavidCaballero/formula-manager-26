@@ -31,3 +31,7 @@ Simulador táctico de **Fórmula 1 (Temporada 2026)** con **Vista 3D WebGL (Thre
 - **🎧 Audio DSP Procedural 2.0 (`🔊/🔇`):** motor F1 multi-armónico con caja de 8 marchas, cortes de encendido, petardeos al bajar marchas, limitador de *pit lane* (80 km/h) y efecto Doppler estéreo en cámara aérea.
 - **🏆 Modo Carrera (Casual, Manager o Mattia Binotto):** en 2 jugadores cada uno tiene su propio presupuesto. Temporadas de **5, 12 o 24 GP**, presupuesto, retos de patrocinador, **Hub de Fábrica e I+D** (Chasis/Motor por piloto, Fiabilidad, Pit Crew y Radar Meteorológico), **Piezas Grises / Ilegales** con riesgo de inspección/DSQ FIA, sistema de **Moral y Celos (`😒`)**, **Mini-Qualy Express Q3**, **Consejo Mundial FIA** (votación de reglas entre temporadas) y switch opcional de **Mercado Negro / Cañón T-34 (85mm)**.
 - **✨ Modo My Team:** crea tu escudería (#12 / #13) eligiendo nombre, librea bicolor 3D en vivo, proveedor de motor (*Ferrari, Mercedes, Honda RBPT, Audi*) y 2 pilotos del Mercado Libre (*Montoya, O'Ward, Palou, Tsunoda, Ricciardo, Schumacher, Magnussen, Drugovich, Pourchaire, Minì*).
+
+## Licencia
+
+© 2026 Juan David Caballero. Todos los derechos reservados: se puede jugar y leer el código, pero no copiarlo, republicarlo ni usarlo con fines comerciales. Ver [LICENSE](LICENSE). Proyecto de aficionado, no oficial.

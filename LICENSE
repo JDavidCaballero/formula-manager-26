@@ -1,0 +1,38 @@
+Licencia de Formula Manager 26 — Todos los derechos reservados
+Copyright (c) 2026 Juan David Caballero (JDavidCaballero)
+
+Este repositorio es público para que se pueda ver el código y jugar.
+Publicarlo NO lo convierte en software libre ni de código abierto.
+
+SE PERMITE, gratis y solo para uso personal y no comercial:
+  1. Jugar al juego desde su sitio oficial:
+     https://jdavidcaballero.github.io/formula-manager-26/
+  2. Leer el código fuente.
+  3. Compartir el enlace del repositorio o del sitio oficial.
+
+SIN PERMISO PREVIO Y POR ESCRITO DEL AUTOR, NO SE PERMITE:
+  1. Copiar, redistribuir, volver a publicar o alojar el juego o su código,
+     completo o en partes, en otro repositorio, sitio, tienda o aplicación.
+  2. Modificarlo o crear obras derivadas.
+  3. Usarlo con fines comerciales: venderlo, cobrar por acceder, poner
+     publicidad o incluirlo en un producto o servicio.
+  4. Presentarlo como propio o quitar este aviso de autoría.
+  5. Usar el código o los contenidos para entrenar modelos de IA.
+
+Los derechos que las condiciones de GitHub dan sobre repositorios públicos
+(ver y bifurcar dentro de GitHub) se mantienen, y no dan ningún otro permiso.
+
+Se ofrece "tal cual", sin garantías. El autor no responde por daños derivados
+de su uso.
+
+No cubre las librerías de terceros en vendor/ (ver THIRD_PARTY_NOTICES.md)
+ni las marcas y nombres de terceros. Es un proyecto de aficionado, no oficial,
+sin relación ni respaldo de Formula 1, la FIA, los equipos ni los pilotos.
+
+---
+
+SUMMARY IN ENGLISH: All rights reserved. You may play the game at the official
+site, read the source and share the link, for personal non-commercial use.
+No copying, redistribution, re-hosting, modification, commercial use, AI
+training or removal of this notice without prior written permission.
+Unofficial fan project, not affiliated with Formula 1, the FIA, teams or drivers.
