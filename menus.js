@@ -55,11 +55,11 @@
   function put(el, html) {
     if (!el || cache.get(el) === html) return;
     cache.set(el, html);
-    const scrolls = Array.from(el.querySelectorAll(".mx-scroll")).map((n) => n.scrollTop);
+    const scrolls = Array.from(el.querySelectorAll(".mx-scroll, .mx-col")).map((n) => n.scrollTop);
     const a = document.activeElement;
     const key = a && el.contains(a) ? a.getAttribute("data-fk") : null;
     el.innerHTML = html;
-    Array.from(el.querySelectorAll(".mx-scroll")).forEach((n, i) => {
+    Array.from(el.querySelectorAll(".mx-scroll, .mx-col")).forEach((n, i) => {
       if (scrolls[i]) n.scrollTop = scrolls[i];
     });
     if (key) {
@@ -156,7 +156,7 @@
         const drivers = list(t.drivers)
           .map((d) => `<span class="mx-drv"><em>${esc(d.code)}</em>${traitBadges(d.traits)}</span>`)
           .join("");
-        return `<button type="button" class="mx-team${sel ? " is-sel" : ""}${taken ? " is-taken" : ""}" data-m="team" data-id="${esc(t.id)}" data-fk="team-${esc(t.id)}" aria-pressed="${sel ? "true" : "false"}"${dis ? " disabled" : ""}><span class="mx-swatch" style="background:linear-gradient(135deg, ${c1} 50%, ${c2} 50%)"></span><span class="mx-team-txt"><b>${esc(t.name)}</b><span class="mx-drivers">${drivers}</span></span><span class="mx-minis">${bar("Auto", perf.carPerf)}${bar("Boxes", perf.pitSkill)}${bar("Radar", perf.strategyIQ)}</span>${taken ? `<span class="mx-taken">${esc(o.takenText || "Ocupado")}</span>` : ""}</button>`;
+        return `<button type="button" class="mx-team${sel ? " is-sel" : ""}${taken ? " is-taken" : ""}" data-m="team" data-id="${esc(t.id)}" data-fk="team-${esc(t.id)}" style="--team-accent:${c1}" aria-pressed="${sel ? "true" : "false"}"${dis ? " disabled" : ""}><span class="mx-swatch" style="background:linear-gradient(135deg, ${c1} 50%, ${c2} 50%)"></span><span class="mx-team-txt"><b>${esc(t.name)}</b><span class="mx-drivers">${drivers}</span></span><span class="mx-minis">${bar("Auto", perf.carPerf)}${bar("Boxes", perf.pitSkill)}${bar("Radar", perf.strategyIQ)}</span>${taken ? `<span class="mx-taken">${esc(o.takenText || "Ocupado")}</span>` : ""}</button>`;
       })
       .join("");
     return `<div class="mx-team-grid">${cards}</div>${traitLegend()}`;
