@@ -1853,6 +1853,7 @@
 
   // ===== INITIALIZE RACE (22 / 24 / 26 CARS) =====
   function initRace(startWithQualy = false, ckpt = null) {
+    raceBoldness = {};
     const cir = currentCircuit;
     const pTeam = TEAMS.find((t) => t.id === selectedTeamId) || TEAMS[0];
     const localTeam = getLocalTeam();
@@ -1961,6 +1962,7 @@
           holdPosition: false,
           orderCooldown: 0,
           complainCooldown: 0,
+          boldness: boldnessOf(team.id),
           aiPitLap: Math.min((tire === "S" ? softPit : medPit) + Math.floor(Math.random() * 2), Math.max(2, Math.floor(70 / (TIRES[tire].wearBase * cir.wearFactor)))),
           lastAiDecisionLap: 0,
           ...newCarFields(),
@@ -1994,6 +1996,7 @@
     elFL.classList.add("hidden");
 
     state = {
+      debris: Math.random() < 0.18 ? 0.008 : 0.0008,
       syncEpoch: Math.floor(100000 + Math.random() * 900000),
       cars,
       raceTime: 0,
@@ -3493,6 +3496,10 @@
   }
 
   // ===== PHASE 3: RADIO DECISIONS, DEFEND, OIL SLICKS, INCIDENTS (host decides, guest mirrors) =====
+  let raceBoldness = {};
+  function boldnessOf(teamId) {
+    return (raceBoldness[teamId] ??= Math.round((0.3 + Math.random() * 1.9) * 100) / 100);
+  }
   function newCarFields() {
     return { defendLeft: 0, defendCd: 0, slipLeft: 0, easeLeft: 0, limpLeft: 0, evEng: false, evLim: false, asked: [], stuckT: 0, retireQ: false, retired: false, pu: null, gpen: 0, ersFlow: 0 };
   }
@@ -4092,7 +4099,7 @@
 
           const lapsToFlag = Math.max(0, cir.totalLaps - c.progress);
           let idealTire = isWetTrack ? (isHeavyWet ? "W" : "I") : dryTireFor(c, lapsToFlag);
-          if (!isWetTrack && idealTire !== "S" && Math.random() < ((100 - c.strategyIQ) / 100) * c.riskAppetite * 0.6) idealTire = idealTire === "H" ? "M" : "S";
+          if (!isWetTrack && idealTire !== "S" && Math.random() < ((100 - c.strategyIQ) / 100) * c.riskAppetite * 0.6 * (c.boldness || 1)) idealTire = idealTire === "H" ? "M" : "S";
           // Would the current tire burst before the next chance to stop (or the flag)?
           const wornOut = !isWetTrack && c.tireLife - tireWearPerLap(c, c.tire) * Math.min(1.5, lapsToFlag) < 9;
           const curT = TIRES[c.tire];
@@ -4135,7 +4142,7 @@
           } else if (scOpportunity) {
             shouldPit = true;
             callReason = "safety_car_stop";
-          } else if (Math.random() < c.riskAppetite * 0.14 && c.lap >= 4 && lapsRem >= 2 && c.pitCount < 2) {
+          } else if (Math.random() < c.riskAppetite * 0.14 * (c.boldness || 1) && c.lap >= 4 && lapsRem >= 2 && c.pitCount < 2) {
             shouldPit = true;
             callReason = "team_gamble";
             // Fair forecast check (no peeking at hidden wp.actual / wp.willRain)
@@ -4245,6 +4252,13 @@
         } else {
           scFactor = 0.72;
         }
+      }
+
+      // Debris: a small chance per car and lap, much higher on some race days
+      if (!c.punctured && c.lap >= 2 && !state.safetyCar && !state.vsc && Math.random() < (simDt / cir.baseLapSec) * (state.debris ?? 0.0008)) {
+        c.punctured = true;
+        logEvent("PUNCTURE", c.code, { team: c.teamName, tire: c.tire, tireLife: Math.round(c.tireLife), cause: "debris" });
+        carRadio(c, "💥 " + c.code, `"¡Pinchazo! Había restos en la pista. Necesito boxes."`, "warn");
       }
 
       // Puncture risk if tireLife < 10%
@@ -6995,9 +7009,9 @@
   }
 
   // ===== RACE CHECKPOINT (stored in the career save, so a reload resumes the GP) =====
-  const CKPT_STATE_NUM = ["raceTime", "weather", "trackRubber", "scTimer", "scTotalDuration", "lastNeutralEndTime", "lastLoggedLap", "tailT"];
+  const CKPT_STATE_NUM = ["debris", "raceTime", "weather", "trackRubber", "scTimer", "scTotalDuration", "lastNeutralEndTime", "lastLoggedLap", "tailT"];
   const CKPT_STATE_BOOL = ["hadRain", "safetyCar", "vsc", "scUnlapped", "scUsed", "vscUsed", "redFlag", "redFlagUsed", "tail"];
-  const CKPT_NUM = ["gridPos", "qualiScore", "progress", "lap", "lapStartTime", "lastLapTime", "bestLapTime", "tireLife", "tireHeat", "ers", "pitTimer", "pitStopDuration", "pitCount", "lateral", "targetLateral", "finishTime", "lettingPassTimer", "orderCooldown", "complainCooldown", "aiPitLap", "lastAiDecisionLap", "fiaTimePenalty", "aiT34Ammo", "morale", "pitEnterTime", "pitEnterPos", "pitEnterGap", "_lastLapSpeed", "_qualyTime", "_qS1", "_qS2", "_qS3", "_qRevealTick", "_qU1", "_qU2", "defendLeft", "defendCd", "slipLeft", "easeLeft", "limpLeft", "stuckT"];
+  const CKPT_NUM = ["boldness", "gridPos", "qualiScore", "progress", "lap", "lapStartTime", "lastLapTime", "bestLapTime", "tireLife", "tireHeat", "ers", "pitTimer", "pitStopDuration", "pitCount", "lateral", "targetLateral", "finishTime", "lettingPassTimer", "orderCooldown", "complainCooldown", "aiPitLap", "lastAiDecisionLap", "fiaTimePenalty", "aiT34Ammo", "morale", "pitEnterTime", "pitEnterPos", "pitEnterGap", "_lastLapSpeed", "_qualyTime", "_qS1", "_qS2", "_qS3", "_qRevealTick", "_qU1", "_qU2", "defendLeft", "defendCd", "slipLeft", "easeLeft", "limpLeft", "stuckT"];
   const CKPT_BOOL = ["pitQueued", "wasPitOutLap", "doubleStacked", "pitBotched", "finished", "dnf", "dsq", "punctured", "warnedTire", "holdPosition", "evEng", "evLim", "retireQ", "retired", "_qErr"];
   const CKPT_PHASES = ["LIGHTS", "QUALY", "RACING", "RED_FLAG"];
   const CKPT_PACE = ["normal", "push", "save"];
