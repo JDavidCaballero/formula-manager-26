@@ -1,4 +1,4 @@
-const CACHE_NAME = "fm26-cache-v16";
+const CACHE_NAME = "fm26-cache-v17";
 
 const CORE_ASSETS = [
   "./",
@@ -6,6 +6,8 @@ const CORE_ASSETS = [
   "./style.css",
   "./menus.css",
   "./race.css",
+  "./mobile.css",
+  "./mobile.js",
   "./logger.js",
   "./data.js",
   "./audio.js",

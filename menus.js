@@ -55,12 +55,16 @@
   function put(el, html) {
     if (!el || cache.get(el) === html) return;
     cache.set(el, html);
-    const scrolls = Array.from(el.querySelectorAll(".mx-scroll, .mx-col")).map((n) => n.scrollTop);
+    const SCROLLERS = ".mx-scroll, .mx-col, .mx-tabs, .mx-circuit-grid";
+    const scrolls = Array.from(el.querySelectorAll(SCROLLERS)).map((n) => ({ top: n.scrollTop, left: n.scrollLeft }));
     const a = document.activeElement;
     const key = a && el.contains(a) ? a.getAttribute("data-fk") : null;
     el.innerHTML = html;
-    Array.from(el.querySelectorAll(".mx-scroll, .mx-col")).forEach((n, i) => {
-      if (scrolls[i]) n.scrollTop = scrolls[i];
+    Array.from(el.querySelectorAll(SCROLLERS)).forEach((n, i) => {
+      if (scrolls[i]) {
+        n.scrollTop = scrolls[i].top;
+        n.scrollLeft = scrolls[i].left;
+      }
     });
     if (key) {
       const n = Array.from(el.querySelectorAll("[data-fk]")).find((x) => x.getAttribute("data-fk") === key);

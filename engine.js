@@ -480,6 +480,10 @@
   };
   window.addEventListener("pointerdown", initAudioOnce, { once: true });
   window.addEventListener("keydown", initAudioOnce, { once: true });
+  // iOS only unlocks audio on touch/click gestures: retry on every tap until it runs
+  const unlockAudioTap = () => { if (window.FMAudio && typeof FMAudio.unlock === "function") FMAudio.unlock(); };
+  window.addEventListener("touchend", unlockAudioTap, { passive: true });
+  window.addEventListener("click", unlockAudioTap, { passive: true });
   const setupWeatherCanvas = document.getElementById("setup-weather-canvas");
   const liveWeatherCanvas = document.getElementById("live-weather-canvas");
   const liveStrategyWeatherCanvas = document.getElementById("live-strategy-weather-canvas");
@@ -3248,6 +3252,16 @@
         boxBtn.classList.remove("queued");
       }
     });
+    // Compact driver tabs on mobile
+    if (window.FMMobile && FMMobile.on) {
+      FMMobile.sync(driverCars().map((c) => ({
+        code: c.code,
+        pos: c.dnf ? "DNF" : `P${order.indexOf(c) + 1}`,
+        tire: c.tire,
+        alert: !!document.getElementById(`pwin-${c.id}`)?.classList.contains("is-alert"),
+        out: !!c.dnf,
+      })));
+    }
   }
 
   // ===== SIMULATION STEP =====
@@ -4691,6 +4705,7 @@
   function ensureTimingRows(count) {
     if (timingRowRefs.length === count && elTiming.childElementCount === count) return;
     elTiming.textContent = "";
+    elTiming.style.setProperty("--rows", String(Math.ceil(count / 2))); // two columns on mobile
     timingRowRefs = [];
     const frag = document.createDocumentFragment();
     for (let i = 0; i < count; i++) {
@@ -5164,9 +5179,11 @@
   }
 
   // ===== 2.5D CACHED TRACK & TOP-DOWN F1 CAR RENDERER =====
+  // Backing-store density: capped at 2 on mobile to keep the 2D map light
+  const canvasDpr = () => (window.FMMobile && FMMobile.dpr(2)) || window.devicePixelRatio || 1;
   function resizeCanvas() {
     const rect = canvas.parentElement.getBoundingClientRect();
-    const dpr = window.devicePixelRatio || 1;
+    const dpr = canvasDpr();
     canvas.width = Math.max(1, Math.floor(rect.width * dpr));
     canvas.height = Math.max(1, Math.floor(rect.height * dpr));
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -5182,7 +5199,8 @@
   // Fit of the real circuit bounding box (track + pit lane) to the canvas, cached per circuit and size
   let viewFit = null;
   function getViewFit(w, h) {
-    if (viewFit && viewFit.id === currentCircuit.id && viewFit.w === w && viewFit.h === h) return viewFit;
+    const mob = !!(window.FMMobile && FMMobile.on);
+    if (viewFit && viewFit.id === currentCircuit.id && viewFit.w === w && viewFit.h === h && viewFit.m === mob) return viewFit;
     let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
     const pts = trackLUT.raw.concat(currentCircuit.pitPoints);
     for (const [x, y] of pts) {
@@ -5191,8 +5209,8 @@
       if (y < minY) minY = y;
       if (y > maxY) maxY = y;
     }
-    const availW = Math.max(60, w - 80);
-    const availH = Math.max(60, h - 62 - 52);
+    const availW = Math.max(60, w - (mob ? 32 : 80));
+    const availH = Math.max(60, h - (mob ? 28 + 26 : 62 + 52));
     const fitK = () => Math.max(0.01, Math.min(availW / Math.max(1e-6, maxX - minX), availH / Math.max(1e-6, (maxY - minY) * 0.88)));
     let k = fitK();
     // Widen the box so corner label pills (about 5.6 px per character) stay inside the sides padding
@@ -5207,10 +5225,10 @@
     const drawW = bw * k, drawH = bh * k;
     const size = Math.max(drawW, drawH);
     viewFit = {
-      id: currentCircuit.id, w, h, minX, minY, k,
-      ox: 40 + (availW - drawW) / 2,
-      oy: 62 + (availH - drawH) / 2,
-      rs: Math.min(1.45, Math.max(1, size / 520)),
+      id: currentCircuit.id, w, h, m: mob, minX, minY, k,
+      ox: (mob ? 16 : 40) + (availW - drawW) / 2,
+      oy: (mob ? 28 : 62) + (availH - drawH) / 2,
+      rs: mob ? Math.max(0.72, Math.min(1.45, size / 520)) : Math.min(1.45, Math.max(1, size / 520)),
     };
     return viewFit;
   }
@@ -5285,7 +5303,9 @@
   }
 
   function rebuildStaticTrack(w, h, isWet) {
-    const dpr = window.devicePixelRatio || 1;
+    let dpr = canvasDpr();
+    // While zoomed on mobile, render the static map sharper (total capped at 3)
+    if (window.FMMobile && FMMobile.on) dpr = Math.min(3, dpr * (FMMobile.view2d.q || 1));
     staticTrackCanvas.width = Math.max(1, Math.floor(w * dpr));
     staticTrackCanvas.height = Math.max(1, Math.floor(h * dpr));
     const sctx = staticTrackCanvas.getContext("2d");
@@ -5642,7 +5662,8 @@
     const rect = canvas.parentElement.getBoundingClientRect();
     const w = rect.width, h = rect.height;
     const isWet = !!(state && state.weather >= 0.25);
-    const cacheKey = `${currentCircuit.id}_${isWet ? 1 : 0}_${Math.round(w)}_${Math.round(h)}`;
+    const mobQ = window.FMMobile && FMMobile.on ? (FMMobile.view2d.q || 1) : 1;
+    const cacheKey = `${currentCircuit.id}_${isWet ? 1 : 0}_${Math.round(w)}_${Math.round(h)}_${mobQ}`;
     if (cacheKey !== staticCacheKey) {
       staticCacheKey = cacheKey;
       rebuildStaticTrack(w, h, isWet);
@@ -5650,8 +5671,26 @@
 
     const rs = getViewFit(w, h).rs;
     ctx.clearRect(0, 0, w, h);
+    // Mobile pinch zoom: map, cars and oil zoom; the perimeter pulse and rain stay on screen
+    const vz = window.FMMobile && FMMobile.on ? FMMobile.view2d : null;
+    const zoomed = !!vz && vz.z > 1;
+    let zoomOpen = false;
+    const zoomIn = () => {
+      if (!zoomed || zoomOpen) return;
+      ctx.save();
+      ctx.translate(vz.x, vz.y);
+      ctx.scale(vz.z, vz.z);
+      zoomOpen = true;
+    };
+    const zoomOut = () => {
+      if (!zoomOpen) return;
+      ctx.restore();
+      zoomOpen = false;
+    };
+    zoomIn();
     ctx.drawImage(staticTrackCanvas, 0, 0, w, h);
     drawOilSpots(w, h, rs);
+    zoomOut();
 
     // Safety Car / VSC / Red Flag subtle perimeter pulse
     if (state && (state.safetyCar || state.vsc || state.redFlag)) {
@@ -5661,6 +5700,7 @@
       ctx.strokeRect(2.5, 2.5, w - 5, h - 5);
     }
 
+    zoomIn();
     if (state) {
       const sorted = getSortedCars();
 
@@ -5794,7 +5834,8 @@
         });
       }
 
-      // 2-layer parallax rain overlay
+      // 2-layer parallax rain overlay (screen space)
+      zoomOut();
       if (state.weather >= 0.22) {
         ctx.lineCap = "round";
         rainDrops.forEach((r, idx) => {
@@ -5810,6 +5851,7 @@
         });
       }
     }
+    zoomOut();
   }
 
   // ===== MY TEAM MODAL (#myteam-modal) =====
@@ -7656,7 +7698,7 @@
   rebuildActiveTeamsGrid();
   updateMpHud();
   resizeCanvas();
-  setViewMode(window.THREE && window.FMView3D ? "3d" : "2d");
+  setViewMode(window.THREE && window.FMView3D && !(window.FMMobile && FMMobile.on) ? "3d" : "2d");
   if (window.FMNet2P) fmLog("attachNet", window.FMNet2P);
   if (window.FMLobbyUI) FMLobbyUI.init(lobbyActions);
   FMMenus.init({

@@ -1,0 +1,788 @@
+/* Mobile layout (loaded last). Every selector is scoped to html.mob, html.mob-p (vertical),
+   html.mob-l (horizontal) or html.mob-wide (tablet vertical); mobile.js sets those classes. */
+
+/* ---------- Helper: hidden on desktop, so the rule is mobile-only ---------- */
+.mob-only { display: none !important; }
+html.mob .mob-only:not(.hidden) { display: inline-flex !important; }
+html.mob #mob-tabs { display: grid !important; }
+
+/* ---------- A. BASE ---------- */
+html.mob body {
+  height: 100vh;
+  height: 100dvh;
+  min-height: 0;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+html.mob *,
+html.mob *::before,
+html.mob *::after {
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+html.mob #track-canvas,
+html.mob .track-3d-wrap canvas {
+  touch-action: none;
+}
+html.mob { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+html.mob .topbar button, html.mob .topbar .stat-pill { align-items: center; justify-content: center; }
+html.mob input:not([type="range"]):not([type="checkbox"]):not([type="radio"]),
+html.mob textarea,
+html.mob select {
+  font-size: 16px;
+}
+html.mob .mob-hide { display: none; }
+html.mob .trait-pill::after,
+html.mob .trait-pill:hover::after { display: none; }
+
+/* ---------- A. TOP BAR: vertical (2 rows) ---------- */
+html.mob-p .topbar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: 44px 22px;
+  align-items: center;
+  height: auto;
+  min-height: 0;
+  gap: 0 8px;
+  flex-shrink: 0;
+  padding: env(safe-area-inset-top) max(8px, env(safe-area-inset-right)) 0 max(8px, env(safe-area-inset-left));
+}
+html.mob-p .topbar-left,
+html.mob-p #speed-controls,
+html.mob-p #btn-mp-top,
+html.mob-p #btn-factory-top,
+html.mob-p #hud-rubber { display: none; }
+html.mob-p .topbar-center { display: contents; }
+html.mob-p .topbar-center > .stat-pill:first-child {
+  grid-column: 1;
+  grid-row: 1;
+  justify-self: start;
+  min-height: 36px;
+}
+html.mob-p #hud-flag,
+html.mob-p #hud-weather {
+  grid-row: 2;
+  min-height: 22px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  font-size: 11px;
+  line-height: 14px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+html.mob-p #hud-flag { grid-column: 1; justify-self: start; }
+html.mob-p #hud-weather { grid-column: 2; justify-self: end; }
+html.mob-p .topbar-right {
+  grid-column: 2;
+  grid-row: 1;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  min-width: 0;
+}
+html.mob-p .topbar-right button {
+  min-width: 40px;
+  min-height: 40px;
+  padding: 0 8px;
+}
+html.mob-wide .topbar-right #btn-mp-top,
+html.mob-wide .topbar-right #btn-factory-top { display: inline-flex; }
+
+/* ---------- A. TOP BAR: horizontal (one 44px row) ---------- */
+html.mob-l .topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 44px;
+  min-height: 0;
+  gap: 8px;
+  padding: env(safe-area-inset-top) max(8px, env(safe-area-inset-right)) 0 max(8px, env(safe-area-inset-left));
+  flex-shrink: 0;
+}
+html.mob-l .topbar-left,
+html.mob-l #speed-controls,
+html.mob-l #hud-rubber,
+html.mob-l #btn-mp-top,
+html.mob-l #btn-factory-top { display: none; }
+html.mob-l .topbar-center {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+}
+html.mob-l .topbar-center .stat-pill {
+  min-width: 0;
+  padding: 3px 8px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+html.mob-l #hud-flag-text,
+html.mob-l #hud-weather-text { overflow: hidden; text-overflow: ellipsis; }
+html.mob-l .topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+html.mob-l .topbar-right button {
+  min-width: 40px;
+  min-height: 40px;
+  padding: 0 8px;
+}
+@media (min-width: 800px) {
+  html.mob-l #btn-mp-top,
+  html.mob-l #btn-factory-top { display: inline-flex; }
+}
+@media (max-width: 899px) {
+  html.mob-l #hud-budget-pill { display: none; }
+}
+
+/* ---------- A. LAYOUT ---------- */
+html.mob .layout {
+  flex: 1;
+  min-height: 0;
+  padding: 4px;
+  gap: 6px;
+}
+html.mob .panel { min-width: 0; }
+
+/* Vertical: track on top, panel (tower or pit wall) fills the rest; tabs at the bottom */
+html.mob-p .layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: clamp(190px, calc(100vh - 480px), 560px) minmax(0, 1fr);
+  grid-template-rows: clamp(190px, calc(100dvh - 480px), 560px) minmax(0, 1fr);
+}
+html.mob-p .track-panel { grid-column: 1; grid-row: 1; }
+html.mob-p .timing-panel,
+html.mob-p .pitwall-panel { grid-column: 1; grid-row: 2; }
+
+/* Horizontal: track | panel (316px); the tabs column sits on the right edge */
+html.mob-l .layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(290px, 38vw, 330px);
+  grid-template-rows: minmax(0, 1fr);
+  padding-left: max(4px, env(safe-area-inset-left));
+  padding-right: calc(58px + env(safe-area-inset-right));
+}
+html.mob-l .track-panel { grid-column: 1; grid-row: 1; }
+html.mob-l .timing-panel,
+html.mob-l .pitwall-panel { grid-column: 2; grid-row: 1; }
+html.mob-l[data-mpane="none"] .layout { grid-template-columns: minmax(0, 1fr); }
+
+/* Panels by pane: tower shows the timing tower; d1/d2/radio show the pit wall */
+html.mob[data-mpane="tower"] .pitwall-panel,
+html.mob[data-mpane="d1"] .timing-panel,
+html.mob[data-mpane="d2"] .timing-panel,
+html.mob[data-mpane="radio"] .timing-panel,
+html.mob[data-mpane="none"] .timing-panel,
+html.mob[data-mpane="none"] .pitwall-panel { display: none; }
+
+/* ---------- A. TOP BAR TABS (#mob-tabs) ---------- */
+html.mob #mob-tabs {
+  position: relative;
+  flex-shrink: 0;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+  z-index: 15;
+  background: var(--panel);
+  border-top: 1px solid var(--border);
+}
+html.mob-p #mob-tabs {
+  height: calc(52px + env(safe-area-inset-bottom));
+  padding: 4px max(6px, env(safe-area-inset-right)) calc(4px + env(safe-area-inset-bottom)) max(6px, env(safe-area-inset-left));
+}
+html.mob-p #mob-tabs:has(> [data-pane="d2"].hidden),
+html.mob-wide #mob-tabs { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+html.mob-l #mob-tabs {
+  position: fixed;
+  top: calc(44px + env(safe-area-inset-top));
+  right: 0;
+  bottom: 0;
+  width: calc(54px + env(safe-area-inset-right));
+  padding: 4px max(4px, env(safe-area-inset-right)) 4px 0;
+  grid-template-columns: minmax(0, 1fr);
+  grid-auto-rows: minmax(0, 1fr);
+  grid-template-rows: none;
+  background: transparent;
+  border-top: 0;
+}
+html.mob-l #mob-tabs [data-pane] { margin-left: 4px; }
+html.mob #mob-tabs [data-pane] {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  min-height: 40px;
+  padding: 2px 2px;
+  position: relative;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--panel-2);
+  color: var(--muted);
+  font-family: var(--font-ui);
+  cursor: pointer;
+}
+html.mob #mob-tabs [data-pane].hidden,
+html.mob.mob-wide #mob-tabs [data-pane="d2"] { display: none; }
+html.mob #mob-tabs b {
+  font-family: var(--font-display);
+  font-size: 15px;
+  font-weight: 800;
+  line-height: 16px;
+  color: var(--text);
+}
+html.mob #mob-tabs small {
+  font-size: 11px;
+  line-height: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+html.mob #mob-tabs [data-pane][aria-pressed="true"] {
+  border-color: var(--team-accent);
+  background: color-mix(in srgb, var(--team-accent) 22%, var(--panel-2));
+  color: #fff;
+  box-shadow: inset 0 -2px 0 var(--team-accent);
+}
+html.mob #mob-tabs [data-pane].is-alert::after {
+  content: "";
+  position: absolute;
+  top: 4px;
+  right: 5px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #ff3b30;
+  box-shadow: 0 0 0 2px var(--panel-2);
+}
+
+html.mob-l #mob-tabs small { font-size: 10px; letter-spacing: -0.2px; }
+html.mob-l .ctrl-col .seg-group button { font-size: 10px; }
+
+/* ---------- A. TRACK ---------- */
+html.mob .view-bar:not(.is-open) { display: none; }
+html.mob .view-bar.is-open {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  right: 56px;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 4px;
+  min-height: 0;
+  z-index: 12;
+}
+html.mob .view-bar button { min-width: 40px; min-height: 40px; padding: 0 8px; }
+html.mob .mob-cam {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 12;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  align-items: center;
+  justify-content: center;
+  font-size: 18px;
+}
+html.mob .track-legend {
+  left: 8px;
+  right: 8px;
+  bottom: 8px;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 4px 8px;
+  font-size: 11px;
+}
+html.mob .track-legend > span:not(.hud-oil):not(.fl-pill) { display: none; }
+html.mob .track-legend:not(:has(> .hud-oil:not(.hidden), > .fl-pill:not(.hidden))) { display: none; }
+html.mob .race-skip-tail { top: 46px; min-height: 40px; padding: 8px 14px; }
+html.mob .race-hint { top: 92px; font-size: 11px; max-width: calc(100% - 24px); }
+html.mob .lights-overlay { gap: 10px; }
+html.mob .lights-gantry { transform: scale(0.8); padding: 10px 14px; gap: 10px; }
+html.mob .lights-text { font-size: 20px; }
+
+/* Race decision (radio): compact card inside the track, full width up to 460px */
+html.mob .rd {
+  bottom: 8px;
+  width: min(460px, calc(100% - 12px));
+  padding: 8px 10px;
+}
+html.mob .rd-head strong { font-size: 15px; }
+html.mob .rd-text { font-size: 12px; margin-bottom: 6px; }
+html.mob .rd kbd { display: none; }
+html.mob .rd-btn { min-height: 44px; padding: 6px 8px; }
+
+/* ---------- A. TIMING TOWER ---------- */
+html.mob .timing-panel > .panel-header { min-height: 40px; }
+html.mob[data-mpane="tower"] .gap-toggle { min-height: 40px; padding: 0 12px; }
+html.mob .timing-list { overflow-x: hidden; }
+html.mob-p[data-mpane="tower"] .timing-list {
+  display: grid;
+  grid-auto-flow: column;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: repeat(var(--rows, 11), 40px);
+  grid-auto-rows: 40px;
+  grid-auto-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 2px 6px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 4px 6px;
+}
+html.mob .t-row {
+  flex: none;
+  min-height: 40px;
+  max-height: none;
+  min-width: 0;
+  padding: 0 4px;
+  grid-template-columns: 17px 4px 34px minmax(0, 1fr) 46px 24px; /* t-delta is hidden */
+  column-gap: 3px;
+}
+html.mob .t-team, html.mob .t-delta { display: none; }
+/* Landscape: one column of 40px rows, scrolls inside the panel */
+html.mob-l[data-mpane="tower"] .timing-list {
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+html.mob-l[data-mpane="tower"] .t-row { flex: none; min-height: 40px; }
+
+/* ---------- C. PIT WALL / DRIVER CARD ---------- */
+html.mob .pitwall-panel { overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; }
+html.mob .pitwall-panel > .panel-header { display: none; }
+html.mob .driver-cards { flex-shrink: 0; min-width: 0; }
+html.mob .d-card { min-width: 0; }
+/* What matters most first: pace, ERS and BOXES are visible without scrolling */
+html.mob .d-card .d-tactics { order: 2; }
+html.mob .d-card .d-pu { order: 3; }
+html.mob .d-card .pit-row { order: 1; }
+html.mob .d-card button { min-height: 40px; font-size: 12px; }
+html.mob .d-tactics { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+html.mob .d-tactics button { white-space: normal; line-height: 1.1; }
+html.mob .d-pu {
+  height: auto;
+  min-height: 40px;
+  align-items: center;
+  grid-template-columns: repeat(6, minmax(0, 1fr)) minmax(64px, 1.6fr);
+}
+html.mob .pu-i { height: 26px; }
+html.mob .ctrl-pair { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+html.mob .pit-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  padding-top: 4px;
+}
+html.mob .btn-map,
+html.mob .d-pu button {
+  min-height: 40px;
+  font-size: 11px;
+  line-height: 1.1;
+  padding: 2px 4px;
+  white-space: normal;
+}
+html.mob-p .ctrl-col .seg-group button { font-size: 11px; }
+html.mob .ctrl-col .seg-group button { padding: 0; letter-spacing: -0.2px; }
+html.mob .tire-pick { display: flex; gap: 2px; flex: 0 0 auto; }
+html.mob .tire-pick button {
+  width: 40px;
+  min-width: 40px;
+  height: 40px;
+  min-height: 40px;
+  padding: 0;
+  font-size: 12px;
+}
+html.mob .btn-box { flex: 1 1 82px; min-height: 40px; padding: 2px; }
+html.mob .btn-box .bx-sub { letter-spacing: -0.2px; }
+
+/* One driver (P1 / P2 tabs): card 1 or 2 only. mob-wide: both cards side by side */
+html.mob[data-mpane="d1"] .driver-cards > .d-card:nth-child(n+2),
+html.mob[data-mpane="d2"] .driver-cards > .d-card:nth-child(1),
+html.mob[data-mpane="d2"] .driver-cards > .d-card:nth-child(n+3),
+html.mob[data-mpane="d1"] .radio-box,
+html.mob[data-mpane="d2"] .radio-box { display: none; }
+html.mob[data-mpane="radio"] .driver-cards { display: none; }
+html.mob-wide[data-mpane="d1"] .driver-cards {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+}
+html.mob-wide[data-mpane="d1"] .driver-cards > .d-card:nth-child(n+2) { display: flex; }
+
+/* Radio pane: radar (90px always visible) and a scrolling feed */
+html.mob[data-mpane="radio"] .radio-box {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+html.mob[data-mpane="radio"] .mini-weather-wrap { display: block; height: 90px; flex-shrink: 0; }
+html.mob .radio-feed { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+html.mob .radio-header { min-height: 40px; }
+
+/* ---------- Pit wall: never horizontal ---------- */
+html.mob .pitwall-panel,
+html.mob .pitwall-panel * { max-width: 100%; }
+
+/* ======================= B. MENUS AND MODALS ======================= */
+/* Shell: header 48px + footer 56px (+ safe area), one scrolling stage in the middle */
+html.mob .wizard-shell,
+html.mob #setup-modal[data-screen="home"] .wizard-shell {
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  overflow: hidden;
+}
+html.mob .wiz-header {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  box-sizing: border-box;
+  height: calc(48px + env(safe-area-inset-top));
+  padding: env(safe-area-inset-top) max(10px, env(safe-area-inset-right)) 0 max(10px, env(safe-area-inset-left));
+  gap: 8px;
+  box-shadow: none;
+}
+html.mob .wiz-brand { min-width: 0; gap: 8px; overflow: hidden; }
+html.mob .wiz-brand .brand { flex: none; }
+html.mob .mx-crumb {
+  font-size: 15px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+html.mob .wiz-round-pill { font-size: 11px; padding: 4px 8px; white-space: nowrap; min-height: 32px; }
+html.mob .wiz-header .btn-ghost { min-width: 40px; min-height: 40px; padding: 0 8px; }
+
+html.mob .wiz-stage {
+  display: block;
+  min-height: 0;
+  box-sizing: border-box;
+  padding: 10px max(12px, env(safe-area-inset-right)) 16px max(12px, env(safe-area-inset-left));
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+html.mob .wiz-stage > .wiz-panel {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+html.mob .wiz-stage > .wiz-panel.active { display: flex; flex-direction: column; }
+
+html.mob .wiz-footer {
+  grid-template-columns: auto minmax(0, 1fr);
+  box-sizing: border-box;
+  height: calc(56px + env(safe-area-inset-bottom));
+  padding: 8px max(12px, env(safe-area-inset-right)) env(safe-area-inset-bottom) max(12px, env(safe-area-inset-left));
+  gap: 8px;
+}
+html.mob .wiz-footer-left,
+html.mob .wiz-footer-right { display: flex; align-items: center; gap: 8px; min-width: 0; }
+html.mob .wiz-footer-right { justify-content: flex-end; }
+html.mob #wiz-footer-summary,
+html.mob #btn-wiz-logs { display: none !important; }
+html.mob .wiz-footer button {
+  min-height: 44px;
+  min-width: 44px;
+  padding: 6px 12px;
+  font-size: 14px;
+  line-height: 1.15;
+  white-space: normal;
+}
+html.mob .btn-wiz-back { max-width: 46vw; font-size: 13px; }
+
+/* Every button in menus and modals is at least 40px tall */
+html.mob .wizard-shell button,
+html.mob .modal button { min-height: 40px; }
+html.mob .wizard-shell .mx-btn,
+html.mob .modal .mx-btn { white-space: normal; line-height: 1.2; padding-block: 6px; }
+html.mob .mx-seg-btn,
+html.mob .mx-switch { min-height: 40px; }
+html.mob .mx-seg { flex-wrap: wrap; }
+html.mob .mx-tabs {
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  padding-bottom: 2px;
+}
+html.mob .mx-tabs::-webkit-scrollbar { display: none; }
+html.mob .mx-manage > * { flex-shrink: 0; }
+html.mob .mx-tabs > * { flex: 0 0 auto; min-height: 40px; white-space: nowrap; }
+html.mob .mx-tab { font-size: 13px; padding: 8px 12px; }
+
+/* Layout grids: one column in portrait, no internal scroll (the stage scrolls) */
+html.mob .mx-split {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto;
+  height: auto;
+  padding: 0;
+  gap: 14px;
+}
+html.mob-l .mx-split { grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 16px; }
+html.mob .mx-col { overflow: visible; min-height: 0; padding-right: 0; }
+html.mob .mx-scroll { overflow: visible; }
+html.mob .mx-split > *,
+html.mob .mx-col > * { min-width: 0; }
+
+/* Circuits: horizontal carousel, two rows */
+html.mob .mx-circuit-grid {
+  display: grid;
+  grid-template-columns: none;
+  grid-auto-flow: column;
+  grid-template-rows: auto auto;
+  grid-auto-columns: 150px;
+  gap: 8px;
+  align-content: start;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scroll-snap-type: x proximity;
+  padding-bottom: 6px;
+  -webkit-overflow-scrolling: touch;
+}
+html.mob .mx-circuit { scroll-snap-align: start; min-width: 0; }
+
+/* Teams: 2 columns in portrait, 3 in landscape */
+html.mob .mx-team-grid,
+html.mob .wizard-backdrop .team-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+html.mob-l .mx-team-grid,
+html.mob-l .wizard-backdrop .team-grid,
+html.mob-wide .mx-team-grid,
+html.mob-wide .wizard-backdrop .team-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+
+/* Option grids: one column, two from 520px */
+html.mob .mx-slots,
+html.mob .mx-modes,
+html.mob .mx-sponsor-row,
+html.mob .mx-cards { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+html.mob .mx-presets,
+html.mob .mx-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+@media (min-width: 520px) {
+  html.mob .mx-sponsor-row,
+  html.mob .mx-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+html.mob .mx-sponsor { min-width: 0; }
+html.mob .mx-tile { min-width: 0; }
+html.mob .mx-mode { padding: 14px 16px; }
+
+/* Power unit parts: name+bar, used+spare, then three 40px buttons with the price below */
+html.mob .mx-part {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 6px 10px;
+  padding: 8px 0;
+}
+html.mob .mx-part-name { grid-column: 1; }
+html.mob .mx-hbar-box { grid-column: 2; }
+html.mob .mx-part-used { grid-column: 1; }
+html.mob .mx-part-spare { grid-column: 2; text-align: right; }
+html.mob .mx-part-acts {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+html.mob .mx-part-acts .mx-buy { align-items: stretch; flex: none; }
+html.mob .mx-part-acts .mx-btn { width: 100%; min-width: 40px; min-height: 40px; padding: 4px 3px; font-size: 10.5px; line-height: 1.1; white-space: normal !important; overflow-wrap: anywhere; }
+html.mob .mx-part-acts .mx-price { margin-left: 0; font-size: 10px; }
+html.mob .mx-part .mx-price { margin: 0; text-align: center; font-size: 11px; }
+
+/* Race planner: wraps, buttons 40px */
+html.mob .plan-card { min-width: 0; }
+html.mob .plan-head { flex-wrap: wrap; gap: 6px; }
+html.mob .plan-add-btn { min-height: 40px; min-width: 40px; }
+html.mob .plan-presets { flex-wrap: wrap; gap: 6px; }
+html.mob .plan-presets > * { min-height: 40px; }
+html.mob .plan-stops { gap: 6px; }
+html.mob .stop-chip { flex-wrap: wrap; padding: 6px; gap: 6px; font-size: 12px; }
+html.mob .stop-chip button { width: 40px; min-width: 40px; height: 40px; font-size: 14px; }
+html.mob .start-tires { flex-wrap: wrap; gap: 6px; }
+
+/* Modals: full screen (header and footer stick, the body scrolls) */
+html.mob .modal-backdrop { padding: 0; }
+html.mob .modal-backdrop > .modal {
+  width: 100vw !important;
+  max-width: 100vw !important;
+  height: 100vh;
+  height: 100dvh;
+  max-height: 100vh;
+  max-height: 100dvh;
+  border-radius: 0;
+  border: 0;
+  box-shadow: none;
+  box-sizing: border-box;
+}
+html.mob .modal > .modal-header { padding: calc(12px + env(safe-area-inset-top)) max(14px, env(safe-area-inset-right)) 12px max(14px, env(safe-area-inset-left)); }
+html.mob .modal > .modal-header h2 { font-size: 19px; }
+html.mob .modal-footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: stretch;
+  align-items: stretch;
+  gap: 8px;
+  padding: 8px max(12px, env(safe-area-inset-right)) calc(8px + env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+}
+html.mob .modal-footer > * { flex: 1 1 auto; min-width: 0; min-height: 44px; }
+html.mob .modal-footer > button { white-space: normal; line-height: 1.2; }
+html.mob-p #results-modal .modal-footer > .btn-primary { flex: 1 0 100%; order: -1; }
+html.mob-l #results-modal .modal-footer { flex-wrap: nowrap; }
+/* Pause and red flag: centred sheet */
+html.mob #pause-modal > .modal,
+html.mob #redflag-modal > .modal {
+  width: min(440px, calc(100vw - 16px)) !important;
+  max-width: min(440px, calc(100vw - 16px)) !important;
+  height: auto;
+  max-height: calc(100dvh - 16px);
+  border-radius: 14px;
+  border: 1px solid var(--border);
+}
+html.mob #pause-modal > .modal > .modal-header,
+html.mob #redflag-modal > .modal > .modal-header { padding: 12px 14px; }
+html.mob #pause-keys { display: none !important; }
+html.mob #pause-modal .modal-footer > * { flex: 1 1 100%; }
+
+/* Tables: no horizontal scroll */
+html.mob .results-table-wrap { overflow-x: hidden; }
+html.mob .results-table { width: 100%; font-size: 12px; }
+html.mob .results-table th,
+html.mob .results-table td { padding: 6px 4px; }
+html.mob .rtab { min-height: 40px; }
+@media (max-width: 499px) {
+  html.mob #results-modal .results-table th:nth-child(3),
+  html.mob #results-modal .results-table td:nth-child(3) { display: none; }
+}
+html.mob-p .standings-grid { grid-template-columns: minmax(0, 1fr) !important; }
+
+/* Qualy */
+html.mob .qp-row { flex-wrap: wrap; }
+html.mob .qp-risks { font-size: 12px; }
+html.mob #qualy-grid-list { overflow-x: hidden; }
+
+/* My team */
+html.mob .mt-top-grid,
+html.mob .mt-engines-grid { grid-template-columns: minmax(0, 1fr); }
+html.mob .mt-drivers-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+html.mob #mt-color1,
+html.mob #mt-color2 { width: 44px !important; height: 44px !important; min-width: 44px; }
+html.mob .modal .mt-summary-bar { position: static; }
+
+/* Settings and volume rows */
+html.mob .mx-vol-row { grid-template-columns: minmax(0, 1fr) minmax(0, 110px) 44px; }
+html.mob .mx-vol-row input[type="range"] { min-height: 40px; }
+
+/* Logs and any inline nowrap line can wrap */
+html.mob .modal [style*="white-space"] { white-space: normal !important; overflow-wrap: anywhere; }
+html.mob #fmlog-panel [style*="display: flex"] { flex-wrap: wrap; }
+html.mob #fmlog-panel [style*="display: flex"] > * { max-width: 100%; }
+html.mob .mt-drv-card { min-width: 0; overflow-wrap: anywhere; }
+
+/* ======================= C. LOBBY (2 players) ======================= */
+html.mob .lb-shell { grid-template-rows: auto auto minmax(0, 1fr) auto; }
+html.mob .lb-stepper { gap: 2px; }
+html.mob .lb-stepper .ws-label { display: none; }
+html.mob .lb-stepper .wiz-step-line { width: 8px; flex: 0 0 8px; min-width: 0; }
+html.mob .lb-step { min-height: 0; padding: 2px; }
+html.mob .lb-meta { gap: 6px; min-width: 0; }
+html.mob .lb-conn { font-size: 11px; padding: 3px 8px; white-space: nowrap; min-height: 28px; }
+html.mob .lb-code { font-size: 11px; padding: 3px 6px; min-height: 28px; }
+html.mob .lb-duel { padding: 4px 10px; }
+html.mob .lb-duel-in { gap: 6px; display: flex; flex-wrap: wrap; }
+html.mob .lb-duel-in > .lb-chip { flex: 1 1 0; min-width: 0; }
+html.mob .lb-duel-in > .lb-react-bar { flex: 1 1 100%; order: 3; justify-content: center; }
+html.mob .lb-react { min-width: 40px; min-height: 40px; }
+html.mob .lb-chip-st { font-size: 10.5px; padding: 1px 6px; }
+html.mob .lb-stage { padding-top: 8px; }
+html.mob .lb-screen:not([hidden]) { max-width: none; gap: 10px; }
+html.mob .lb-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  height: auto;
+  min-height: calc(56px + env(safe-area-inset-bottom));
+}
+html.mob .lb-footer .wiz-footer-left,
+html.mob .lb-footer .wiz-footer-right { flex: 1 1 auto; flex-wrap: wrap; }
+html.mob .lb-footer .wiz-footer-right { width: 100%; justify-content: stretch; }
+html.mob .lb-footer .wiz-footer-right > * { flex: 1 1 auto; }
+html.mob-l .lb-footer .wiz-footer-right { width: auto; justify-content: flex-end; }
+html.mob-l .lb-footer { flex-wrap: nowrap; }
+html.mob .lb-sala-grid,
+html.mob .lb-fmt-row { grid-template-columns: minmax(0, 1fr); }
+html.mob-l .lb-fmt-row { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+html.mob .lb-card { padding: 14px; min-height: 0; }
+html.mob .lb-card h3 { font-size: 20px; }
+html.mob .lb-modes { grid-template-columns: minmax(0, 1fr); min-width: 0; }
+html.mob .lb-modebar { padding: 10px; gap: 10px; }
+html.mob .lb-big-btn { align-self: stretch; min-height: 44px; }
+html.mob .lb-join-row { flex-wrap: wrap; }
+html.mob .lb-join-row .mp-code-input { min-width: 0; min-height: 40px; }
+html.mob .lb-circ-body,
+html.mob .lb-circ-body:has(#lb-live:not([hidden])) { grid-template-columns: minmax(0, 1fr); }
+html.mob .lb-circ-body:has(#lb-live:not([hidden])) .lb-side { grid-column: 1; }
+html.mob .lb-live-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+html.mob .lb-live-svg .lb-svg-big { height: 120px; }
+html.mob .lb-mini-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+html.mob .lb-side h3 { font-size: 18px; }
+
+/* ======================= D. DETAILS ======================= */
+html.mob .mob-full,
+html.mob .pause-tools button { align-items: center; justify-content: center; }
+html.mob .wiz-round-pill { display: flex; align-items: center; align-self: center; }
+html.mob-p:not(.mob-wide) .wiz-header:has(.wiz-round-pill:not(.hidden)) .mx-crumb { display: none; }
+html.mob-l .mx-modes { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+html.mob-l .mx-home { gap: 12px; }
+html.mob-l .mx-mode { padding: 12px 14px; }
+
+/* Short content: the footer stays at the bottom; an empty footer takes no room */
+html.mob .modal-backdrop > .modal > .modal-footer { margin-top: auto; }
+html.mob .modal-footer:not(:has(> :not(.hidden))) { display: none; }
+
+/* Logs: date on its own line */
+html.mob #fmlog-panel [style*="display: flex"] > :first-child:not(button) { flex: 1 1 100% !important; }
+
+/* Parts: label over price */
+html.mob .mx-part-acts .mx-btn { flex-direction: column; gap: 0; overflow-wrap: normal; }
+
+/* Q3 pick: the button is always reachable */
+html.mob #qualy-pick { max-height: none; flex: 1 1 auto; min-height: 0; padding-bottom: 0; }
+html.mob .qp-foot { position: sticky; bottom: 0; margin-top: auto; padding: 8px 0 calc(8px + env(safe-area-inset-bottom)); background: var(--panel); }
+html.mob .qp-go { flex: 1; min-height: 44px; }
+
+/* Lobby: narrow phones show the step in each screen title instead of the stepper */
+html.mob-p:not(.mob-wide) .lb-stepper { display: none; }
+html.mob-p:not(.mob-wide) .lb-header { grid-template-columns: auto minmax(0, 1fr); }
+html.mob-p:not(.mob-wide) .lb-meta { justify-content: flex-end; }
+html.mob-p:not(.mob-wide) .lb-chip { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 8px; padding: 4px 8px; }
+html.mob-p:not(.mob-wide) .lb-chip-sw { grid-row: 1 / span 2; }
+html.mob-p:not(.mob-wide) .lb-chip-st { grid-column: 2; justify-self: start; }
+html.mob-p:not(.mob-wide) .lb-modebar { display: flex; flex-direction: column; align-items: stretch; }
+html.mob .lb-hint:not(:empty) {
+  display: block;
+  order: -1;
+  flex: 1 1 100%;
+  font-size: 11px;
+  line-height: 1.3;
+  white-space: normal;
+  text-align: center;
+}
+html.mob .lb-hint:empty { display: none; }
+html.mob-l .lb-footer { flex-wrap: wrap; row-gap: 2px; padding-top: 4px; }
+html.mob-l .lb-footer .wiz-footer-left { flex: 0 1 auto; }
+html.mob-l .lb-duel-in { flex-wrap: nowrap; }
+html.mob-l .lb-duel-in > .lb-react-bar { flex: 0 0 auto; order: 0; }
+html.mob .lb-footer { padding-bottom: calc(6px + env(safe-area-inset-bottom)); }

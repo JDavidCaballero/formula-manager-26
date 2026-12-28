@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self' https://0.peerjs.com wss://0.peerjs.com wss://broker.emqx.io:8084 wss://broker.hivemq.com:8884 wss://test.mosquitto.org:8081; manifest-src 'self'; worker-src 'self'; media-src 'self' data: blob:; object-src 'none'; base-uri 'none'; form-action 'none'" />
   <meta name="referrer" content="no-referrer" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>Formula Manager 26 — Broadcast Pit Wall</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -13,9 +13,11 @@
   <link rel="icon" type="image/svg+xml" href="icon.svg" />
   <meta name="theme-color" content="#0b0e15" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
-  <link rel="stylesheet" href="style.css?v=16" />
-  <link rel="stylesheet" href="menus.css?v=16" />
-  <link rel="stylesheet" href="race.css?v=16" />
+  <link rel="stylesheet" href="style.css?v=17" />
+  <link rel="stylesheet" href="menus.css?v=17" />
+  <link rel="stylesheet" href="race.css?v=17" />
+  <link rel="stylesheet" href="mobile.css?v=17" />
+  <script src="mobile.js?v=17"></script>
 </head>
 <body>
   <!-- TOP BROADCAST BAR -->
@@ -55,10 +57,11 @@
         <button data-speed="4">4x</button>
         <button data-speed="8">8x</button>
       </div>
+      <button class="btn-ghost mob-only" id="mob-pause" aria-label="Pausar">⏸</button><button class="btn-ghost mob-only" id="mob-speed" aria-label="Velocidad">1x</button>
       <button class="btn-ghost btn-mp-pill" id="btn-mp-top" title="Sala Multijugador Online 2 Jugadores (Mac ↔ Windows P2P)">🌐 2J <span id="hud-mp-status">OFF</span></button>
       <button class="btn-ghost btn-factory-hud hidden" id="btn-factory-top" title="Presupuesto y fábrica de tu escudería" aria-label="Fábrica">🏭 <span class="btn-txt">Fábrica</span> <span id="hud-budget-pill"></span></button>
       <button class="btn-ghost" id="btn-live-strategy" title="Re-planificar paradas y ver radar en vivo (pausa táctica)" aria-label="Estrategia">📊 <span class="btn-txt">Estrategia</span></button>
-      <button class="btn-ghost btn-setup" id="btn-setup" title="Carrera en pausa (Esc)" aria-label="Menú de pausa">≡ Menú</button>
+      <button class="btn-ghost btn-setup" id="btn-setup" title="Carrera en pausa (Esc)" aria-label="Menú de pausa">≡<span class="mob-hide">&nbsp;Menú</span></button>
     </div>
   </header>
 
@@ -77,14 +80,15 @@
     <section class="panel track-panel">
       <canvas id="track-canvas" class="hidden"></canvas>
       <div id="track-3d-wrap" class="track-3d-wrap"></div>
+      <button class="btn-ghost mob-only mob-cam" id="mob-cam" aria-label="Vista y cámara" aria-expanded="false">🎥</button>
       <!-- View & Camera Switcher Bar -->
       <div class="view-bar">
-        <button class="v-btn active" id="btn-view-3d">🧊 Vista 3D</button>
+        <button class="v-btn active" id="btn-view-3d">🧊<span class="mob-hide">&nbsp;Vista&nbsp;</span>3D</button>
         <div class="cam-pills" id="cam-pills">
-          <button class="c-pill active" data-cam="orbit">🚁 Libre</button>
-          <button class="c-pill" data-cam="p1">🏎️ Piloto 1</button>
-          <button class="c-pill" data-cam="p2">🏎️ Piloto 2</button>
-          <button class="c-pill" data-cam="leader">👑 Líder</button>
+          <button class="c-pill active" data-cam="orbit" aria-label="Libre">🚁<span class="mob-hide">&nbsp;Libre</span></button>
+          <button class="c-pill" data-cam="p1" aria-label="Piloto 1">🏎️<span class="mob-hide">&nbsp;Piloto&nbsp;1</span></button>
+          <button class="c-pill" data-cam="p2" aria-label="Piloto 2">🏎️<span class="mob-hide">&nbsp;Piloto&nbsp;2</span></button>
+          <button class="c-pill" data-cam="leader" aria-label="Líder">👑<span class="mob-hide">&nbsp;Líder</span></button>
         </div>
         <button class="v-btn" id="btn-view-2d">2.5D</button>
       </div>
@@ -140,6 +144,14 @@
     </section>
   </main>
 
+  <!-- MOBILE PANEL TABS (shown only in mobile layout) -->
+  <nav class="mob-tabs mob-only" id="mob-tabs" aria-label="Paneles de carrera">
+    <button type="button" data-pane="d1"><b>P1</b><small>Piloto</small></button>
+    <button type="button" data-pane="d2"><b>P2</b><small>Piloto</small></button>
+    <button type="button" data-pane="tower"><b>☰</b><small>Puestos</small></button>
+    <button type="button" data-pane="radio"><b>📻</b><small>Radio</small></button>
+  </nav>
+
   <!-- MAIN MENU: inicio, carrera rápida, carrera nueva y sala del gran premio (vistas en menus.js) -->
   <div class="modal-backdrop wizard-backdrop" id="setup-modal" data-screen="home">
     <div class="wizard-shell" role="dialog" aria-modal="true" aria-label="Menú de Formula Manager 26">
@@ -149,6 +161,7 @@
           <span class="mx-crumb" id="wiz-crumb"></span>
         </div>
         <span class="wiz-round-pill hidden" id="wiz-round-pill"></span>
+        <button type="button" class="btn-ghost mob-only mob-full" aria-label="Pantalla completa">⛶</button>
       </header>
 
       <main class="wiz-stage">
@@ -375,6 +388,8 @@
           <button class="btn-ghost" id="btn-export-log" title="Ver y descargar registros de sesión">📋 Registros</button>
           <button class="btn-ghost hidden" id="btn-install-pwa" title="Instalar FM26 como App de escritorio en Windows o Mac">📲 Instalar</button>
           <button class="btn-ghost" id="btn-audio-toggle" title="Activar / silenciar sonido" aria-label="Sonido">🔊 Sonido</button>
+          <button type="button" class="btn-ghost mob-only" data-mob-click="btn-mp-top">🌐 Sala 2J</button>
+          <button type="button" class="btn-ghost mob-only mob-full">⛶ Pantalla completa</button>
         </div>
         <ul class="pause-keys" id="pause-keys"></ul>
         <button class="btn-danger" id="btn-pause-quit">🚪 Salir al menú</button>
@@ -501,19 +516,19 @@
 
   <div class="lb-toast" id="lb-toast" role="status" aria-live="polite"></div>
 
-  <script src="logger.js?v=16"></script>
+  <script src="logger.js?v=17"></script>
   <script src="vendor/three.min.js"></script>
   <script src="vendor/peerjs.min.js"></script>
-  <script src="data.js?v=16"></script>
-  <script src="audio.js?v=16"></script>
-  <script src="planner.js?v=16"></script>
-  <script src="view3d.js?v=16"></script>
-  <script src="net2p.js?v=16"></script>
-  <script src="rules.js?v=16"></script>
-  <script src="race.js?v=16"></script>
-  <script src="lobby-core.js?v=16"></script>
-  <script src="menus.js?v=16"></script>
-  <script src="lobby-ui.js?v=16"></script>
-  <script src="engine.js?v=16"></script>
+  <script src="data.js?v=17"></script>
+  <script src="audio.js?v=17"></script>
+  <script src="planner.js?v=17"></script>
+  <script src="view3d.js?v=17"></script>
+  <script src="net2p.js?v=17"></script>
+  <script src="rules.js?v=17"></script>
+  <script src="race.js?v=17"></script>
+  <script src="lobby-core.js?v=17"></script>
+  <script src="menus.js?v=17"></script>
+  <script src="lobby-ui.js?v=17"></script>
+  <script src="engine.js?v=17"></script>
 </body>
 </html>

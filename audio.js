@@ -134,6 +134,7 @@
     if (ctx) {
       try {
         if (ctx.state === "suspended") {
+          idleSuspended = false;
           const p = ctx.resume();
           if (p && typeof p.catch === "function") p.catch(() => {});
         }
@@ -159,6 +160,22 @@
 
   function init() {
     return !!ensureContext();
+  }
+
+  // Resume after a touch/click (iOS keeps the context suspended until a gesture).
+  // Does not undo the game's own idle suspend (see stopDrone): the next sound re-arms it.
+  function unlock() {
+    if (!ctx) {
+      init();
+      return;
+    }
+    if (ctx.state === "running" || ctx.state === "closed") return;
+    if (ctx.state === "suspended" && idleSuspended) return;
+    try {
+      idleSuspended = false;
+      const p = ctx.resume();
+      if (p && typeof p.catch === "function") p.catch(() => {});
+    } catch (_) {}
   }
 
   function isMuted() {
@@ -574,10 +591,14 @@
   }
 
   let idleTimer = null;
+  let idleSuspended = false; // true once the game suspended the context on purpose
   function stopDrone() {
     clearTimeout(idleTimer);
     idleTimer = setTimeout(() => {
-      if (ctx && ctx.state === "running") ctx.suspend().catch(() => {});
+      if (ctx && ctx.state === "running") {
+        ctx.suspend().catch(() => {});
+        idleSuspended = true;
+      }
     }, 8000);
     stopAmbience();
     if (!ctx || !engineGain) return;
@@ -974,6 +995,7 @@
 
   const api = {
     init,
+    unlock,
     isMuted,
     toggleMute,
     playLightBeep,

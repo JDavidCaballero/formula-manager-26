@@ -875,7 +875,7 @@ window.FMView3D = (() => {
       renderer = null;
       return false;
     }
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setPixelRatio((window.FMMobile && FMMobile.dpr(1.5)) || Math.min(window.devicePixelRatio || 1, 2));
     renderer.setSize(w, h);
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -962,20 +962,49 @@ window.FMView3D = (() => {
       const dom = renderer.domElement;
       dom.style.cursor = "grab";
       dom.style.touchAction = "none";
+      // Active touch pointers: two fingers zoom (pinch), one finger orbits
+      const touchPts = new Map();
+      let pinchD0 = 1;
+      let pinchOrbit0 = orbitDistTarget;
+      const pinchDist = () => {
+        const [a, b] = [...touchPts.values()];
+        return Math.max(1, Math.hypot(a.x - b.x, a.y - b.y));
+      };
       dom.addEventListener("pointerdown", (e) => {
+        if (e.pointerType === "touch") {
+          touchPts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+          if (touchPts.size === 2) {
+            pinchD0 = pinchDist();
+            pinchOrbit0 = orbitDistTarget;
+            isDragging = false;
+            return;
+          }
+        }
         isDragging = true;
         lastPointer = { x: e.clientX, y: e.clientY };
         dom.style.cursor = "grabbing";
       });
-      window.addEventListener("pointerup", () => {
-        isDragging = false;
+      const endPointer = (e) => {
+        touchPts.delete(e.pointerId);
+        if (touchPts.size === 1) {
+          // Back to one finger: continue orbiting from its position without a jump
+          const p = [...touchPts.values()][0];
+          lastPointer = { x: p.x, y: p.y };
+          isDragging = true;
+        } else {
+          isDragging = false;
+        }
         if (renderer && renderer.domElement) renderer.domElement.style.cursor = "grab";
-      });
-      window.addEventListener("pointercancel", () => {
-        isDragging = false;
-        if (renderer && renderer.domElement) renderer.domElement.style.cursor = "grab";
-      });
+      };
+      window.addEventListener("pointerup", endPointer);
+      window.addEventListener("pointercancel", endPointer);
       window.addEventListener("pointermove", (e) => {
+        if (touchPts.has(e.pointerId)) touchPts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        if (touchPts.size >= 2) {
+          // Pinch: change the orbit distance by the ratio of finger distances, no rotation
+          if (camMode === "orbit") orbitDistTarget = Math.max(30, Math.min(205, pinchOrbit0 * (pinchD0 / pinchDist())));
+          return;
+        }
         if (!isDragging || camMode !== "orbit") return;
         const dx = e.clientX - lastPointer.x;
         const dy = e.clientY - lastPointer.y;
@@ -1029,7 +1058,7 @@ window.FMView3D = (() => {
     if (cw < 2 || ch < 2) return; // avoid collapsing WebGL buffer to 1x1 while hidden
     camera.aspect = cw / ch;
     camera.updateProjectionMatrix();
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setPixelRatio((window.FMMobile && FMMobile.dpr(1.5)) || Math.min(window.devicePixelRatio || 1, 2));
     renderer.setSize(cw, ch);
   }
 
