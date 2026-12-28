@@ -6,7 +6,11 @@
   "use strict";
 
   const STEP_OF = { room: 1, circuit: 2, teams: 3, strategy: 4, grid: 5, race: 5, results: 5 };
-  const MODE_NAME = { single: "Carrera Única", championship: "Campeonato", binotto: "Modo Mattia Binotto" };
+  const modeName = (S) => {
+    if (S.gameMode !== "career") return "Carrera rápida";
+    const p = FMRules.PRESETS.find((x) => x.id === (S.cfg && S.cfg.preset));
+    return "Carrera " + (p ? p.name : "");
+  };
   const TIRE_KEYS = ["S", "M", "H", "I", "W"];
   const FALLBACK_REACTIONS = ["👍", "🔥", "🌧️"];
 
@@ -211,25 +215,13 @@
       <h2 id="lb-circ-title">Formato y circuito</h2>
     </div>
     <div class="lb-fmt-row" role="group" aria-label="Formato de carrera">
-      <button type="button" class="lb-fmt" data-lbmode="single" aria-pressed="false"><span class="lb-fmt-ico" aria-hidden="true">⚡</span><span class="lb-fmt-copy"><strong>Carrera Única</strong><small>Un circuito y a la pista</small></span></button>
-      <button type="button" class="lb-fmt" data-lbmode="championship" aria-pressed="false"><span class="lb-fmt-ico" aria-hidden="true">🏆</span><span class="lb-fmt-copy"><strong>Campeonato Mundial</strong><small>24 GP oficiales · puntos F1</small></span></button>
-      <button type="button" class="lb-fmt" data-lbmode="binotto" aria-pressed="false"><span class="lb-fmt-ico" aria-hidden="true">👓</span><span class="lb-fmt-copy"><strong>Modo Mattia Binotto</strong><small>Temporada, fábrica y reglas</small></span></button>
-    </div>
-    <div class="lb-fmt-opts" id="lb-fmt-opts" hidden>
-      <div class="bcb-pills" role="group" aria-label="Duración de la temporada">
-        <button type="button" class="bcb-pill" data-lblen="5">Mini-Mundial (5 GP)</button>
-        <button type="button" class="bcb-pill" data-lblen="12">Media Temporada (12 GP)</button>
-        <button type="button" class="bcb-pill" data-lblen="24">Mundial Completo (24 GP)</button>
-      </div>
-      <label class="bcb-toggle" for="lb-t34">
-        <input type="checkbox" id="lb-t34" />
-        <span class="bcb-switch"></span>
-        <span class="bcb-t34-copy">🪖 <strong>Mercado Negro / Cañón T-34 (85mm)</strong> <small>Munición explosiva (&lt;1.2s) · DNF + Safety Car o sanción FIA</small></span>
-      </label>
+      <button type="button" class="lb-fmt" data-lbmode="single" aria-pressed="false"><span class="lb-fmt-ico" aria-hidden="true">⚡</span><span class="lb-fmt-copy"><strong>Carrera rápida</strong><small>Un circuito y a la pista</small></span></button>
+      <button type="button" class="lb-fmt" data-lbmode="career" aria-pressed="false"><span class="lb-fmt-ico" aria-hidden="true">🏆</span><span class="lb-fmt-copy"><strong>Modo Carrera</strong><small>Temporada con presupuesto propio para cada uno</small></span></button>
     </div>
     <div class="lb-continue" id="lb-continue" hidden></div>
   </div>
   <div class="lb-circ-body">
+    <section class="wiz-card-surface lb-config" id="lb-config" aria-label="Reglas de la partida"></section>
     <div class="wiz-sec-head" id="lb-cal-head"><span class="sec-title" id="lb-cal-title"></span><span class="wiz-sec-hint" id="lb-cal-hint"></span></div>
     <div class="circuit-grid" id="lb-circuit-grid"></div>
     <div class="lb-live" id="lb-live" hidden></div>
@@ -262,7 +254,7 @@
     </div>
     <div class="wiz-context-chips" id="lb-chips"></div>
   </div>
-  <div class="lb-pregp" id="lb-pregp-wrap" hidden><div id="lb-pregp-slot"></div></div>
+  <div class="mx-hub-slot hidden" id="lb-hub"></div>
   <div class="wiz-strategy-grid lb-strat-grid">
     <div class="wiz-card-surface wiz-planner-col">
       <div class="wiz-card-head"><label class="sec-title">Planificador de paradas</label><span class="wiz-sec-hint" id="lb-plan-hint"></span></div>
@@ -278,7 +270,7 @@
         <span><i class="rl-inter"></i> INT ≥ 25%</span>
         <span><i class="rl-wet"></i> WET ≥ 58%</span>
       </div>
-      <p class="lb-sub lb-center">Mismo pronóstico para los dos</p>
+      <p class="lb-sub lb-center" id="lb-radar-note"></p>
       <div class="lb-rival" id="lb-rival"></div>
     </div>
   </div>
@@ -328,7 +320,6 @@
     });
     root.addEventListener("click", onClick);
     root.addEventListener("keydown", onKey);
-    root.addEventListener("change", onChange);
   }
   function open() {
     if (!root) return;
@@ -380,8 +371,7 @@
       key: "room:0",
       mpMode: A.getMpMode ? A.getMpMode() : "rivals",
       gameMode: "single",
-      seasonLen: 12,
-      t34: false,
+      cfg: null,
       circuitId: null,
       round: null,
       teamsLocked: false,
@@ -486,27 +476,24 @@
       setAttr(b, "aria-pressed", on);
       setDisabled(b, !isHost || busy);
     });
-    setHidden($("lb-fmt-opts"), !(isHost && gm === "binotto"));
-    scr.querySelectorAll("[data-lblen]").forEach((b) => {
-      const on = Number(b.dataset.lblen) === num(S.seasonLen, 12);
-      setOn(b, "active", on);
-      setDisabled(b, !isHost || busy);
-    });
-    const t34 = $("lb-t34");
-    if (t34.checked !== !!S.t34) t34.checked = !!S.t34;
-    setDisabled(t34, !isHost || busy);
+    const cfg = FMRules.sanitizeConfig(S.cfg);
+    const career = gm === "career";
+    const locked = !isHost || busy || !!S.teamsLocked;
+    setSec(
+      $("lb-config"),
+      sigOf([gm, cfg, locked]),
+      `<h3>${isHost ? "Reglas de la partida" : "Reglas que elige el anfitrión"}</h3>` +
+        (career ? FMMenus.configHtml(cfg, { locked }) : FMMenus.extrasHtml(cfg.extras, { mgmt: false, career: false, locked }))
+    );
 
     // Continue saved runs (host only)
-    const info = A.savedInfo ? A.savedInfo() || {} : {};
-    const resumes = [];
-    if (info.championship) resumes.push(["championship", "🏆 Campeonato", info.championship]);
-    if (info.binotto) resumes.push(["binotto", "👓 Modo Binotto", info.binotto]);
-    setHidden($("lb-continue"), !(isHost && resumes.length));
+    const saves = isHost && A.saves ? A.saves().filter(Boolean) : [];
+    setHidden($("lb-continue"), !saves.length);
     setSec(
       $("lb-continue"),
-      sigOf([isHost, resumes]),
-      resumes
-        .map(([k, title, txt]) => `<button type="button" class="lb-resume" data-resume="${k}" data-fk="rs-${k}"><span class="wiz-eyebrow">▶ CONTINUAR</span><strong>${esc(title)}</strong><small>${esc(txt)}</small></button>`)
+      sigOf(saves),
+      saves
+        .map((v) => `<button type="button" class="lb-resume" data-m="continue" data-slot="${num(v.slot)}" data-fk="rs-${num(v.slot)}"><span class="wiz-eyebrow">▶ CONTINUAR</span><strong>${esc(v.teamName)}</strong><small>Temporada ${num(v.season)} · ${v.seasonOver ? "Fin de temporada" : `GP ${num(v.round)}/${num(v.total)} ${esc(v.gpName)}`}</small></button>`)
         .join("")
     );
 
@@ -514,7 +501,7 @@
     const cal = A.circuits ? A.circuits() || [] : [];
     const grid = $("lb-circuit-grid");
     const calendar = gm !== "single";
-    setHidden(grid, !isHost);
+    setHidden(grid, !isHost || calendar);
     setOn(grid, "is-calendar", calendar);
     setSec(
       grid,
@@ -528,28 +515,24 @@
             .join("")
         : ""
     );
-    setHidden($("lb-cal-head"), !isHost);
+    setHidden($("lb-cal-head"), !isHost || calendar);
     setText($("lb-cal-title"), calTitle(gm, cal.length));
     setText($("lb-cal-hint"), calHint(gm, S, isHost));
     markCircuits(grid, cal, S, isHost && gm === "single" && !busy);
 
     // Guest: live card of the circuit and side panel
     const live = $("lb-live");
-    setHidden(live, isHost);
-    if (!isHost) renderLive(live, S, own);
+    setHidden(live, isHost && !calendar);
+    if (!isHost || calendar) renderLive(live, S, own);
     const side = $("lb-side");
     setHidden(side, isHost);
     if (!isHost) renderSide(S, own, teams);
   }
   function calTitle(gm, n) {
-    if (gm === "binotto") return `Calendario Modo Binotto (${n} Grandes Premios)`;
-    if (gm === "championship") return `Calendario oficial F1 2026 (${n} Grandes Premios)`;
     return `Elige el circuito (${n} disponibles)`;
   }
   function calHint(gm, S, isHost) {
-    if (!isHost) return "";
-    if (gm === "single") return "Toca el circuito que quieras correr";
-    return "Se disputan en orden · la ronda actual está marcada";
+    return isHost && gm === "single" ? "Toca el circuito que quieras correr" : "";
   }
   function markCircuits(grid, cal, S, clickable) {
     grid.querySelectorAll(".c-card").forEach((card) => {
@@ -571,7 +554,7 @@
     const gm = S.gameMode;
     const round = S.round ? `<span class="lb-fmt-chip">R${num(S.round.n)}/${num(S.round.total)}</span>` : "";
     const body = c
-      ? `<div class="lb-live-top"><span class="wiz-eyebrow">CIRCUITO EN VIVO</span><span class="lb-fmt-chip">${esc(MODE_NAME[gm] || gm)}</span>${round}</div>
+      ? `<div class="lb-live-top"><span class="wiz-eyebrow">CIRCUITO EN VIVO</span><span class="lb-fmt-chip">${esc(modeName(S))}</span>${round}</div>
          <h3 class="lb-live-gp">${esc(c.flag)} ${esc(c.gpName)}</h3>
          <p class="lb-sub">${esc(c.name)} · ${esc(c.country)}</p>
          <div class="lb-live-svg">${miniSvg(c.points, "c-svg lb-svg-big")}</div>
@@ -584,7 +567,7 @@
       : `<div class="lb-live-top"><span class="wiz-eyebrow">CIRCUITO EN VIVO</span></div>
          <h3 class="lb-live-gp">🕐 El anfitrión está eligiendo…</h3>
          <div class="lb-skel" aria-hidden="true"></div>`;
-    setSec(live, sigOf([S.circuitId, gm, S.round, S.seasonLen]), body);
+    setSec(live, sigOf([S.circuitId, gm, S.round, S.cfg && S.cfg.preset]), body);
   }
   function flashLive(live) {
     live.classList.remove("lb-flash");
@@ -698,7 +681,7 @@
       const st = statusOf(other, m, S, "strategy");
       setSec(rival, sigOf([oTeam && oTeam.name, st.text]), `<span class="wiz-eyebrow">RIVAL</span><strong>${esc(oTeam ? oTeam.name : "Sin escudería")}</strong><small class="lb-st is-${st.kind}">${esc(st.text)}</small><small>Plan secreto hasta la carrera</small>`);
     }
-    setHidden($("lb-pregp-wrap"), !(isHost && S.gameMode === "binotto"));
+    setText($("lb-radar-note"), coop ? "Mismo pronóstico para los dos" : "Mismo clima real; cada uno lo lee con su propio radar");
   }
   function planCardHtml(i, team, plan, L, wet, dis) {
     const d = (team.drivers || [])[i];
@@ -899,8 +882,8 @@
       return `Conectando con ${(m.net && m.net.roomCode) || "la sala"}…`;
     }
     if (stage === "circuit") {
-      if (role === "host") return S.guest.away ? "Esperando a que tu amigo se conecte" : "Confirma el circuito para pasar a las escuderías";
-      return "El anfitrión está eligiendo el circuito";
+      if (role === "host") return S.guest.away ? "Esperando a que tu amigo se conecte" : "Confirma las reglas para pasar a las escuderías";
+      return "El anfitrión está eligiendo el formato y el circuito";
     }
     if (stage === "teams") {
       if (own.ready) return coop && role === "guest" ? "Esperando al anfitrión…" : `Esperando ${other}…`;
@@ -1053,9 +1036,7 @@
     const d = t.dataset;
     if (d.mpmode !== undefined) return A.setMpMode(d.mpmode);
     if (d.lbmode !== undefined) return A.setFormat({ gameMode: d.lbmode });
-    if (d.lblen !== undefined) return A.setFormat({ seasonLen: Number(d.lblen) });
     if (d.circuit !== undefined) return pickCircuit(d.circuit);
-    if (d.resume !== undefined) return A.resumeSaved(d.resume);
     if (d.team !== undefined) return A.pickTeam(d.team);
     if (t.classList.contains("lb-react")) return A.react(Number(d.i));
     if (d.act === "myteam") return A.openMyTeam();
@@ -1093,10 +1074,6 @@
       t.click();
     }
   }
-  function onChange(e) {
-    if (e.target && e.target.id === "lb-t34" && model) A.setFormat({ t34: !!e.target.checked });
-  }
-
   window.FMLobbyUI = {
     init,
     open,

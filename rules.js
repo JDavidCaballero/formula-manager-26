@@ -1,0 +1,1196 @@
+// Pure career rules for Formula Manager 26 (no DOM, no Date.now, no localStorage).
+(function () {
+  "use strict";
+
+  const ID_RE = /^[A-Za-z0-9_\-]{1,40}$/;
+  const ACT_RE = /^[A-Za-z0-9_\-]{1,60}$/;
+
+  const r2 = (x) => Math.round(x * 100) / 100;
+  const r1 = (x) => Math.round(x * 10) / 10;
+  const clamp = (x, lo, hi) => Math.min(hi, Math.max(lo, x));
+  const isObj = (x) => x !== null && typeof x === "object" && !Array.isArray(x);
+  const num = (x, lo, hi, def) => (typeof x === "number" && isFinite(x) ? clamp(x, lo, hi) : def);
+  const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+  const safeKey = (k) => ID_RE.test(k) && k !== "__proto__";
+
+  // Catalog access through typeof guards (data.js may not be loaded).
+  const circuits = () => (typeof CIRCUITS !== "undefined" ? CIRCUITS : []);
+  const teamsList = () => (typeof TEAMS !== "undefined" ? TEAMS : []);
+  const sponsors = () => (typeof SPONSOR_POOL !== "undefined" ? SPONSOR_POOL : []);
+  const greyCat = () => (typeof GREY_PARTS_CATALOG !== "undefined" ? GREY_PARTS_CATALOG : []);
+  const fiaCat = () => (typeof FIA_RULE_PROPOSALS !== "undefined" ? FIA_RULE_PROPOSALS : []);
+  const binottoCal = () => (typeof BINOTTO_CALENDARS !== "undefined" ? BINOTTO_CALENDARS : {});
+
+  const greyPart = (id) => greyCat().find((g) => g.id === id) || null;
+  const greyOk = (id) => typeof id === "string" && greyPart(id) !== null;
+  const sponsorOk = (id) => typeof id === "string" && sponsors().some((s) => s.id === id);
+  const fiaIds = () => fiaCat().map((p) => p.id);
+  const RULE_IDS = ["doubleFinale", "reverseTop8", "twoStopsDry", "noDRS", "underdogSub"];
+  const OFFER_KINDS = ["shell", "plans", "radar", "tires"];
+  const OFFER_PRICE = { shell: 0.9, plans: 1.8, radar: 0.6, tires: 1.2 };
+  const INSPECT_KINDS = ["clean", "fine", "confiscate", "dsq", "none"];
+
+  const PRESETS = [
+    { id: "casual", icon: "🏁", name: "Casual", desc: "Correr y sumar puntos, sin papeleo.", mgmt: false, shady: false, extras: {}, len: 5 },
+    { id: "manager", icon: "🏭", name: "Manager", desc: "Presupuesto, fábrica, ingenieros y una meta por temporada.", mgmt: true, shady: false, extras: { qualy: true }, len: 12 },
+    { id: "binotto", icon: "👓", name: "Mattia Binotto", desc: "Todo lo de Manager, más piezas grises, sobornos y cañón.", mgmt: true, shady: true, extras: { qualy: true, cannon: "normal" }, len: 12 },
+  ];
+
+  const EXTRAS = [
+    { id: "cannon", icon: "🪖", name: "Cañón T-34", desc: "Dispara al auto de adelante a menos de 1.2 s. La FIA puede sancionarte.", options: ["off", "normal", "total"] },
+    { id: "reverseTop8", icon: "🔄", name: "Parrilla invertida", desc: "Los 8 primeros invierten su parrilla tras la Q3." },
+    { id: "noDRS", icon: "🚫", name: "Sin DRS", desc: "Adelantar cuesta más." },
+    { id: "twoStopsDry", icon: "🔧", name: "2 paradas obligatorias", desc: "En seco hay que parar al menos dos veces." },
+    { id: "qualy", icon: "⏱️", name: "Clasificación Q3", desc: "La parrilla se decide en clasificación." },
+    { id: "crazyRain", icon: "🌧️", name: "Lluvia loca", desc: "Lloverá seguro, pero nadie sabe cuándo." },
+    { id: "equalCars", icon: "⚖️", name: "Autos iguales", desc: "Todos los equipos tienen el mismo coche base." },
+    { id: "mechChaos", icon: "💥", name: "Caos mecánico", desc: "Las averías son cuatro veces más frecuentes." },
+    { id: "doubleFinale", icon: "✨", name: "Final con puntos dobles", desc: "El último GP puntúa doble.", careerOnly: true },
+  ];
+
+  const DEV = { carStep: 1.2, carMax: 9.6, carBase: 2.6, carGrowth: 1.33, soloFactor: 0.55 };
+  const SEASON_LENS = [5, 12, 24];
+
+  const STAFF = [
+    { id: "tech", icon: "👷", name: "Jefe técnico", desc: "8% menos en cada mejora, por nivel." },
+    { id: "strat", icon: "🧠", name: "Estratega", desc: "+4 de radar por nivel: pronósticos más precisos." },
+    { id: "pit", icon: "🔧", name: "Jefe de boxes", desc: "+3 en boxes por nivel: paradas más rápidas." },
+  ];
+
+  const STAT_SPEC = {
+    reliability: { field: "reliability", add: 3, max: 98, base: 1.6, exp: (v) => (v - 80) / 3 },
+    pitSkill: { field: "pitSkill", add: 3, max: 98, base: 1.4, exp: (v) => (v - 80) / 3 },
+    strategyIQ: { field: "strategyIQ", add: 4, max: 98, base: 1.4, exp: (v) => (v - 76) / 4 },
+  };
+
+  // ---------- Config ----------
+
+  function sanitizeExtras(x) {
+    const src = isObj(x) ? x : {};
+    const out = {};
+    for (const e of EXTRAS) {
+      if (e.id === "cannon") out.cannon = e.options.includes(src.cannon) ? src.cannon : "off";
+      else out[e.id] = src[e.id] === true;
+    }
+    return out;
+  }
+
+  function sanitizeConfig(c) {
+    const src = isObj(c) ? c : {};
+    const mgmt = src.mgmt === true;
+    const shady = mgmt && src.shady === true;
+    let preset = PRESETS.some((p) => p.id === src.preset) ? src.preset : "casual";
+    if (preset === "binotto" && !shady) preset = "manager";
+    if (preset === "manager" && !mgmt) preset = "casual";
+    const extras = sanitizeExtras(src.extras);
+    if (mgmt) extras.equalCars = false;
+    const len = SEASON_LENS.includes(src.len) ? src.len : 12;
+    return { preset, mgmt, shady, extras, len };
+  }
+
+  const lenScale = (len) => (len <= 5 ? 1.35 : len <= 15 ? 1 : 0.7);
+
+  // ---------- Career and accounts ----------
+
+  function shuffle(arr, rng) {
+    const a = arr.slice();
+    for (let i = a.length - 1; i > 0; i--) {
+      const j = Math.floor(rng() * (i + 1));
+      const t = a[i];
+      a[i] = a[j];
+      a[j] = t;
+    }
+    return a;
+  }
+
+  function newCareer(o = {}) {
+    const cfg = sanitizeConfig(o.config);
+    const teams = Array.isArray(o.teams) ? o.teams : teamsList();
+    const seasonLen = SEASON_LENS.includes(o.seasonLen) ? o.seasonLen : cfg.len;
+    const teamPts = {};
+    const driverPts = {};
+    const teamsDev = {};
+    for (const t of teams) {
+      teamPts[t.id] = 0;
+      teamsDev[t.id] = {
+        carPerf: t.carPerf,
+        reliability: t.reliability ?? 85,
+        pitSkill: t.pitSkill,
+        strategyIQ: t.strategyIQ,
+        greyPartId: null,
+      };
+      for (const d of t.drivers || []) driverPts[d.code] = 0;
+    }
+    const calendarIds = Array.isArray(o.calendarIds)
+      ? o.calendarIds.slice()
+      : (binottoCal()[seasonLen] || []).slice();
+    return {
+      v: 2,
+      seed: 1 + Math.floor(Math.random() * 1e9),
+      active: true,
+      preset: cfg.preset,
+      mgmt: cfg.mgmt,
+      shady: cfg.shady,
+      extras: cfg.extras,
+      season: 1,
+      seasonLen,
+      calendarIds,
+      roundIdx: 0,
+      driverPts,
+      teamPts,
+      teamsDev,
+      activeRules: { doubleFinale: false, reverseTop8: false, twoStopsDry: false, noDRS: false, underdogSub: false },
+      mp: null,
+      accounts: { host: null, guest: null },
+      council: null,
+      feed: [],
+      lastGp: { host: null, guest: null },
+      gpDone: false,
+      seasonOver: false,
+      wx: null,
+    };
+  }
+
+  function availableSponsors(perf) {
+    const all = sponsors();
+    let list = all.filter((s) => perf >= s.minPerf);
+    if (list.length < 3) list = all.slice();
+    const n = list.length;
+    if (n > 3) return [list[0], list[Math.floor((n - 1) / 2)], list[n - 1]];
+    return list;
+  }
+
+  function goalFor(career, teamId) {
+    const entries = Object.keys(career.teamsDev)
+      .map((id) => [id, career.teamsDev[id].carPerf])
+      .sort((a, b) => b[1] - a[1]);
+    const n = entries.length;
+    const idx = entries.findIndex((e) => e[0] === teamId);
+    const rank = idx < 0 ? n : idx + 1;
+    return Math.min(n - 1, rank + 1);
+  }
+
+  function rollOffers(career, rng = Math.random) {
+    const kinds = OFFER_KINDS.filter((k) => k !== "shell" || (career.extras && career.extras.cannon !== "off"));
+    const n = Math.min(kinds.length, 2 + Math.floor(rng() * 2));
+    return shuffle(kinds, rng)
+      .slice(0, n)
+      .map((kind, i) => ({ id: "o" + i + kind, kind, costM: OFFER_PRICE[kind] }));
+  }
+
+  function newAccount(team, career, cars, rng = Math.random) {
+    const dev = career.teamsDev[team.id];
+    const perf = dev ? dev.carPerf : team.carPerf;
+    const list = availableSponsors(perf);
+    const pick = list.length > 1 ? list[1] : list[0];
+    const acc = {
+      teamId: team.id,
+      cars: cars.slice(),
+      budgetM: r2((team.baseBudget || 9) * (cars.length === 1 ? 0.5 : 1)),
+      morale: [82, 82],
+      carBonus: [0, 0],
+      pending: [],
+      carDone: false,
+      greyParts: [],
+      t34Ammo: 0,
+      sponsorId: pick ? pick.id : null,
+      suspicion: 0,
+      staff: { tech: 0, strat: 0, pit: 0 },
+      inspector: false,
+      tipped: false,
+      tipTeamId: null,
+      intel: false,
+      softWear: false,
+      offers: [],
+      strikes: 0,
+      goalPos: goalFor(career, team.id),
+      spentM: 0,
+    };
+    if (career.shady) acc.offers = rollOffers(career, rng);
+    return acc;
+  }
+
+  function bakeAccount(career, acc) {
+    const dev = career.teamsDev[acc.teamId];
+    if (!dev) return;
+    const avg = (acc.carBonus[0] + acc.carBonus[1]) / 2;
+    dev.carPerf = r2(Math.min(99.5, dev.carPerf + avg));
+  }
+
+  function mergeGuest(host, guest) {
+    const i = guest.cars[0];
+    host.budgetM = r2(host.budgetM + guest.budgetM);
+    host.carBonus[i] = guest.carBonus[i];
+    host.morale[i] = guest.morale[i];
+    host.cars = [0, 1];
+    host.t34Ammo = Math.min(2, host.t34Ammo + guest.t34Ammo);
+    host.greyParts = [...new Set([...host.greyParts, ...guest.greyParts])].slice(0, 2);
+    host.pending = host.pending.concat(guest.pending);
+    host.carDone = host.carDone || guest.carDone;
+    host.suspicion = Math.max(host.suspicion, guest.suspicion);
+    for (const k of ["inspector", "tipped", "intel", "softWear"]) host[k] = host[k] || guest[k];
+    host.tipTeamId = host.tipTeamId || guest.tipTeamId;
+    for (const k of ["tech", "strat", "pit"]) host.staff[k] = Math.max(host.staff[k], guest.staff[k]);
+  }
+
+  function splitHost(host) {
+    const g = JSON.parse(JSON.stringify(host));
+    const total = host.budgetM;
+    const half = r2(total / 2);
+    const b1 = host.carBonus[1];
+    host.budgetM = half;
+    g.budgetM = r2(total - half);
+    host.cars = [0];
+    g.cars = [1];
+    g.t34Ammo = 0;
+    g.greyParts = host.greyParts.slice(1, 2);
+    host.greyParts = host.greyParts.slice(0, 1);
+    host.carBonus = [host.carBonus[0], 0];
+    g.carBonus = [0, b1];
+    g.carDone = host.carDone;
+    g.staff = { tech: 0, strat: 0, pit: 0 };
+    host.pending = host.pending.filter((p) => p.cars.includes(0)).map((p) => ({ cars: [0], bonus: p.bonus }));
+    g.pending = g.pending.filter((p) => p.cars.includes(1)).map((p) => ({ cars: [1], bonus: p.bonus }));
+    return g;
+  }
+
+  function ensureAccounts(career, o = {}, rng = Math.random) {
+    const mp = o.mp === "rivals" || o.mp === "coop" ? o.mp : null;
+    const prevMp = career.mp;
+    if (!career.mgmt) {
+      career.mp = mp;
+      return career;
+    }
+    const teams = Array.isArray(o.teams) ? o.teams : teamsList();
+    const teamOf = (id) => teams.find((t) => t.id === id) || null;
+    const hostTeamId = o.hostTeamId;
+    const guestTeamId = o.guestTeamId || null;
+    const acc = career.accounts;
+
+    // a) leaving coop: merge guest into host
+    if (acc.guest && prevMp === "coop" && mp !== "coop") {
+      if (acc.host) mergeGuest(acc.host, acc.guest);
+      else {
+        acc.host = acc.guest;
+        acc.host.cars = [0, 1];
+      }
+      acc.guest = null;
+    }
+    // b) bake guest into team development
+    if (acc.guest && ((mp === "coop" && prevMp !== "coop") || (mp === "rivals" && guestTeamId && acc.guest.teamId !== guestTeamId))) {
+      bakeAccount(career, acc.guest);
+      acc.guest = null;
+    }
+    // c) host missing or different team
+    if (!acc.host || acc.host.teamId !== hostTeamId) {
+      const t = teamOf(hostTeamId);
+      if (t) acc.host = newAccount(t, career, [0, 1], rng);
+    }
+    // d) entering coop: split host into two accounts
+    if (mp === "coop" && !acc.guest && acc.host) {
+      acc.guest = splitHost(acc.host);
+    }
+    // e) rivals: new guest account for its own team
+    if (mp === "rivals" && !acc.guest && guestTeamId && guestTeamId !== hostTeamId) {
+      const t = teamOf(guestTeamId);
+      if (t) acc.guest = newAccount(t, career, [0, 1], rng);
+    }
+
+    const dormant = prevMp === "rivals" && mp === null && !!acc.guest;
+    if (!dormant) career.mp = mp;
+    return career;
+  }
+
+  function greyBonus(acc) {
+    return acc.greyParts.reduce((s, id) => s + (greyPart(id) ? greyPart(id).perfBonus : 0), 0);
+  }
+
+  function effective(career, teamId, idx) {
+    const dev = career.teamsDev && career.teamsDev[teamId];
+    if (!dev) return null;
+    const accs = career.accounts || {};
+    const acc = [accs.host, accs.guest].find((a) => a && a.teamId === teamId && a.cars.includes(idx)) || null;
+    if (!acc || !career.mgmt) {
+      const g = dev.greyPartId ? greyPart(dev.greyPartId) : null;
+      const bonus = acc ? 0 : g ? g.perfBonus : 0;
+      return {
+        carPerf: Math.min(104, dev.carPerf + bonus),
+        reliability: dev.reliability,
+        pitSkill: dev.pitSkill,
+        strategyIQ: dev.strategyIQ,
+        morale: 80,
+        wearMult: 1,
+        managed: false,
+      };
+    }
+    const st = acc.staff;
+    return {
+      carPerf: Math.min(104, dev.carPerf + acc.carBonus[idx] + greyBonus(acc)),
+      reliability: dev.reliability,
+      pitSkill: Math.min(99, dev.pitSkill + 3 * st.pit),
+      strategyIQ: Math.min(99, dev.strategyIQ + 4 * st.strat + (acc.intel ? 15 : 0)),
+      morale: acc.morale[idx],
+      wearMult: acc.softWear ? 0.85 : 1,
+      managed: true,
+    };
+  }
+
+  // ---------- Purchases ----------
+
+  function parseAct(act) {
+    let m;
+    if ((m = /^car-(0|1|both)$/.exec(act))) return { t: "car", idx: m[1] === "both" ? [0, 1] : [Number(m[1])] };
+    if ((m = /^morale-([01])$/.exec(act))) return { t: "morale", idx: Number(m[1]) };
+    if (act === "reliability" || act === "pitSkill" || act === "strategyIQ") return { t: "stat", key: act };
+    if ((m = /^(staff|unstaff)-(tech|strat|pit)$/.exec(act))) return { t: "staff", up: m[1] === "staff", id: m[2] };
+    if (act === "t34-buy") return { t: "t34" };
+    if ((m = /^sponsor-([A-Za-z0-9_\-]+)$/.exec(act))) return { t: "sponsor", id: m[1] };
+    if ((m = /^grey-(add|rm)-([A-Za-z0-9_\-]+)$/.exec(act))) return { t: "grey", add: m[1] === "add", id: m[2] };
+    if (act === "bribe-inspector") return { t: "inspector" };
+    if ((m = /^bribe-tip-([A-Za-z0-9_\-]+)$/.exec(act))) return { t: "tip", id: m[1] };
+    if ((m = /^bribe-(yes|no)-([0-2])$/.exec(act))) return { t: "council", yes: m[1] === "yes", i: Number(m[2]) };
+    if ((m = /^market-([A-Za-z0-9_\-]+)$/.exec(act))) return { t: "market", id: m[1] };
+    if ((m = /^vote-([0-2])-(yes|no)$/.exec(act))) return { t: "vote", i: Number(m[1]), choice: m[2] };
+    return null;
+  }
+
+  // Bonus of a car including its pending deliveries.
+  function curBonus(acc, i) {
+    return acc.carBonus[i] + acc.pending.reduce((s, p) => s + (p.cars.includes(i) ? p.bonus : 0), 0);
+  }
+
+  function carCost(acc, dev, idxs) {
+    const level = Math.max(...idxs.map((i) => curBonus(acc, i))) / DEV.carStep;
+    const f = clamp(1 + (dev.carPerf - 86) * 0.04, 0.7, 1.5);
+    const tech = 1 - 0.08 * acc.staff.tech;
+    return DEV.carBase * Math.pow(DEV.carGrowth, level) * f * tech * (idxs.length === 1 ? DEV.soloFactor : 1);
+  }
+
+  function quote(career, who, act) {
+    const out = (reason, cost) => ({ ok: reason === null, reason, costM: r2(cost || 0) });
+    const p = typeof act === "string" && ACT_RE.test(act) ? parseAct(act) : null;
+    if (!p || (who !== "host" && who !== "guest")) return out("unknown", 0);
+    const acc = career && career.mgmt && career.accounts ? career.accounts[who] : null;
+    if (!acc) return out("not_allowed", 0);
+    const shadyOnly = p.t === "grey" || p.t === "inspector" || p.t === "tip" || p.t === "council" || p.t === "market";
+    if (shadyOnly && !career.shady) return out("not_allowed", 0);
+    const dev = career.teamsDev[acc.teamId];
+    const tech = 1 - 0.08 * acc.staff.tech;
+    // Money check last. Zero-cost acts are never blocked by money.
+    const fin = (pre, cost) => {
+      const c = r2(cost);
+      if (pre) return out(pre, c);
+      if (c > 0 && acc.budgetM < c) return out("no_money", c);
+      return out(null, c);
+    };
+
+    if (p.t === "car") {
+      if (!dev || !p.idx.every((i) => acc.cars.includes(i))) return out("not_allowed", 0);
+      const cost = carCost(acc, dev, p.idx);
+      if (acc.carDone) return fin("already", cost);
+      if (p.idx.every((i) => curBonus(acc, i) >= DEV.carMax - 0.001)) return fin("maxed", cost);
+      return fin(null, cost);
+    }
+    if (p.t === "morale") {
+      if (!acc.cars.includes(p.idx)) return out("not_allowed", 0);
+      return fin(acc.morale[p.idx] >= 100 ? "maxed" : null, 0.5);
+    }
+    if (p.t === "stat") {
+      if (!dev) return out("not_allowed", 0);
+      const s = STAT_SPEC[p.key];
+      const v = dev[s.field];
+      const cost = s.base * Math.pow(1.25, Math.max(0, s.exp(v))) * tech;
+      return fin(v >= s.max ? "maxed" : null, cost);
+    }
+    if (p.t === "staff") {
+      const L = acc.staff[p.id];
+      if (p.up) return fin(L >= 2 ? "maxed" : null, 1.5 * (L + 1));
+      return fin(L === 0 ? "already" : null, 0);
+    }
+    if (p.t === "t34") {
+      if (!career.extras || career.extras.cannon === "off") return out("not_allowed", 0);
+      return fin(acc.t34Ammo >= 2 ? "full" : null, 1.5);
+    }
+    if (p.t === "sponsor") {
+      if (!sponsorOk(p.id)) return out("unknown", 0);
+      if (!dev || !availableSponsors(dev.carPerf).some((s) => s.id === p.id)) return out("not_allowed", 0);
+      return fin(null, 0);
+    }
+    if (p.t === "grey") {
+      const g = greyPart(p.id);
+      if (!g) return out("unknown", 0);
+      if (p.add) {
+        if (acc.greyParts.includes(p.id)) return fin("already", g.costM);
+        return fin(acc.greyParts.length >= acc.cars.length ? "full" : null, g.costM);
+      }
+      if (!acc.greyParts.includes(p.id)) return out("not_allowed", 0);
+      return fin(null, 0);
+    }
+    if (p.t === "inspector") return fin(acc.inspector ? "already" : null, 1.5);
+    if (p.t === "tip") {
+      if (!own(career.teamsDev, p.id)) return out("unknown", 0);
+      if (p.id === acc.teamId) return out("not_allowed", 0);
+      return fin(acc.tipTeamId ? "already" : null, 1.0);
+    }
+    if (p.t === "council") {
+      if (!career.council) return out("not_allowed", 0);
+      const pick = career.council.picks[p.i];
+      if (!pick) return out("unknown", 0);
+      const pre = p.yes ? (pick.aiYes >= 10 ? "maxed" : null) : pick.aiYes <= 0 ? "maxed" : null;
+      return fin(pre, 2.0);
+    }
+    if (p.t === "market") {
+      const offer = acc.offers.find((o) => o.id === p.id);
+      if (!offer) return out("unknown", 0);
+      return fin(offer.kind === "shell" && acc.t34Ammo >= 2 ? "full" : null, offer.costM);
+    }
+    if (p.t === "vote") {
+      if (!career.council) return out("not_allowed", 0);
+      if (!career.council.picks[p.i]) return out("unknown", 0);
+      return fin(null, 0);
+    }
+    return out("unknown", 0);
+  }
+
+  function apply(career, who, act, rng = Math.random) {
+    const q = quote(career, who, act);
+    if (!q.ok) return { ok: false, reason: q.reason, costM: q.costM, note: null };
+    const acc = career.accounts[who];
+    const p = parseAct(act);
+    const dev = career.teamsDev[acc.teamId];
+    let note = null;
+    acc.budgetM = r2(acc.budgetM - q.costM);
+    acc.spentM = r2(acc.spentM + q.costM);
+
+    switch (p.t) {
+      case "car": {
+        const immediate = career.roundIdx === 0 && !career.gpDone;
+        const steps = p.idx.map((i) => ({
+          i,
+          step: r2(Math.max(0, Math.min(DEV.carStep, DEV.carMax - curBonus(acc, i)))),
+        }));
+        for (const s of steps) {
+          if (immediate) acc.carBonus[s.i] = r2(acc.carBonus[s.i] + s.step);
+          else acc.pending.push({ cars: [s.i], bonus: s.step });
+        }
+        acc.carDone = true;
+        if (p.idx.length === 2) {
+          acc.morale = acc.morale.map((m) => Math.min(100, m + 4));
+        } else if (acc.cars.length === 2) {
+          const i = p.idx[0];
+          const o = 1 - i;
+          if (curBonus(acc, o) < curBonus(acc, i)) acc.morale[o] = Math.max(5, acc.morale[o] - 8);
+        }
+        note = immediate ? "now" : "next";
+        break;
+      }
+      case "morale":
+        acc.morale[p.idx] = Math.min(100, acc.morale[p.idx] + 12);
+        break;
+      case "stat": {
+        const s = STAT_SPEC[p.key];
+        dev[s.field] = Math.min(s.max, dev[s.field] + s.add);
+        break;
+      }
+      case "staff":
+        acc.staff[p.id] += p.up ? 1 : -1;
+        break;
+      case "t34":
+        acc.t34Ammo += 1;
+        break;
+      case "sponsor":
+        acc.sponsorId = p.id;
+        break;
+      case "grey":
+        if (p.add) {
+          acc.greyParts.push(p.id);
+          acc.suspicion += 6;
+        } else {
+          acc.greyParts = acc.greyParts.filter((g) => g !== p.id);
+        }
+        break;
+      case "inspector":
+        acc.inspector = true;
+        acc.suspicion += 15;
+        break;
+      case "tip":
+        acc.tipTeamId = p.id;
+        acc.suspicion += 10;
+        break;
+      case "council":
+        career.council.picks[p.i].aiYes += p.yes ? 1 : -1;
+        acc.suspicion += 20;
+        break;
+      case "market": {
+        const offer = acc.offers.find((o) => o.id === p.id);
+        acc.offers = acc.offers.filter((o) => o.id !== p.id);
+        acc.suspicion += 8;
+        if (rng() < 0.25) {
+          note = "scam";
+        } else {
+          note = offer.kind;
+          if (offer.kind === "shell") acc.t34Ammo = Math.min(2, acc.t34Ammo + 1);
+          if (offer.kind === "plans") {
+            for (const i of acc.cars) acc.carBonus[i] = r2(Math.min(DEV.carMax, acc.carBonus[i] + 1.2));
+          }
+          if (offer.kind === "radar") acc.intel = true;
+          if (offer.kind === "tires") acc.softWear = true;
+        }
+        break;
+      }
+      case "vote":
+        career.council.votes[who][p.i] = p.choice;
+        break;
+      default:
+        break;
+    }
+
+    acc.suspicion = clamp(acc.suspicion, 0, 100);
+    if (p.t !== "vote") {
+      career.feed.unshift({ who, act, costM: q.costM, round: career.roundIdx, season: career.season });
+      career.feed = career.feed.slice(0, 20);
+    }
+    return { ok: true, reason: null, costM: q.costM, note };
+  }
+
+  // ---------- After a GP ----------
+
+  function inspect(career, who, rng = Math.random) {
+    const acc = career.accounts[who];
+    const none = { kind: "none", amountM: 0, partId: null, dsqCars: null };
+    if (!acc || acc.greyParts.length === 0) return none;
+
+    let safe = 1;
+    for (const id of acc.greyParts) safe *= 1 - greyPart(id).fiaRisk;
+    let risk = 1 - safe;
+    risk *= 0.7 + (0.9 * acc.suspicion) / 100;
+    if (acc.inspector) risk *= 0.5;
+    if (acc.tipped) risk *= 1.6;
+    risk = Math.min(0.9, risk);
+
+    if (rng() >= risk) return { kind: "clean", amountM: 0, partId: null, dsqCars: null };
+
+    const roll = rng();
+    const last = acc.greyParts[acc.greyParts.length - 1];
+    let res;
+    if (roll < 0.4) {
+      acc.greyParts = acc.greyParts.slice(0, -1);
+      res = { kind: "fine", amountM: 2.2, partId: last, dsqCars: null };
+    } else if (roll < 0.75) {
+      acc.greyParts = acc.greyParts.slice(0, -1);
+      res = { kind: "confiscate", amountM: 1.0, partId: last, dsqCars: null };
+    } else {
+      const partId = acc.greyParts.includes("fuel_2019") ? "fuel_2019" : last;
+      acc.greyParts = acc.greyParts.filter((g) => g !== partId);
+      res = { kind: "dsq", amountM: 0, partId, dsqCars: partId === "fuel_2019" ? "all" : "best" };
+    }
+    if (res.amountM > 0) acc.budgetM = Math.max(-5, r2(acc.budgetM - res.amountM));
+    acc.suspicion = clamp(acc.suspicion + 10, 0, 100);
+    return res;
+  }
+
+  function applyTips(career) {
+    const keys = ["host", "guest"];
+    for (const k of keys) {
+      const a = career.accounts[k];
+      if (!a || !a.tipTeamId) continue;
+      for (const j of keys) {
+        const b = career.accounts[j];
+        if (b && b !== a && b.teamId === a.tipTeamId) b.tipped = true;
+      }
+    }
+    return career;
+  }
+
+  function inspectAI(career, rng = Math.random) {
+    const accs = [career.accounts.host, career.accounts.guest].filter(Boolean);
+    const owned = new Set(accs.map((a) => a.teamId));
+    const tipped = new Set(accs.map((a) => a.tipTeamId).filter(Boolean));
+    const out = [];
+    for (const id of Object.keys(career.teamsDev)) {
+      const dev = career.teamsDev[id];
+      if (owned.has(id) || !dev.greyPartId) continue;
+      const chance = tipped.has(id) ? 0.6 : 0.25;
+      if (rng() < chance) {
+        dev.greyPartId = null;
+        out.push(id);
+      }
+    }
+    return out;
+  }
+
+  // Delivers pending bonuses into carBonus; returns the largest delta.
+  function deliver(acc) {
+    let best = 0;
+    for (const i of acc.cars) {
+      const add = acc.pending.reduce((s, p) => s + (p.cars.includes(i) ? p.bonus : 0), 0);
+      if (!add) continue;
+      const old = acc.carBonus[i];
+      const next = old > DEV.carMax ? old + add : Math.min(DEV.carMax, old + add);
+      acc.carBonus[i] = r2(next);
+      best = Math.max(best, r2(next - old));
+    }
+    acc.pending = [];
+    acc.carDone = false;
+    return r2(best);
+  }
+
+  function settle(career, who, gp, inspection, rng = Math.random) {
+    const acc = career.accounts[who];
+    if (!acc) return null;
+    const s = lenScale(career.seasonLen);
+    const share = acc.cars.length === 1 ? 0.5 : 1;
+    const entries = gp && Array.isArray(gp.entries) ? gp.entries : [];
+    const fin = entries.filter((e) => !e.dnf);
+    const points = entries.reduce((sum, e) => sum + e.points, 0);
+
+    const met = {
+      finish_both: entries.length === 2 && fin.length === 2,
+      gain_5: fin.reduce((sum, e) => sum + (e.gridPos - e.pos), 0) >= 5,
+      top10_one: fin.some((e) => e.pos <= 10),
+      top8_one: fin.some((e) => e.pos <= 8),
+      double_pts: entries.length === 2 && fin.length === 2 && entries.every((e) => e.pos <= 10),
+      podium_one: fin.some((e) => e.pos <= 3),
+    };
+    const sp = sponsors().find((x) => x.id === acc.sponsorId) || null;
+    const sponsorMet = !!sp && met[sp.id] === true;
+    const prizeM = r2((1.8 + 0.07 * points) * s * share);
+    const sponsorM = sponsorMet ? r2(sp.rewardM * s * share) : 0;
+    const salaries = 0.25 * (acc.staff.tech + acc.staff.strat + acc.staff.pit);
+    const costsM = r2(0.5 * share + salaries);
+    acc.budgetM = Math.max(-5, r2(acc.budgetM + prizeM + sponsorM - costsM));
+
+    for (const idx of acc.cars) {
+      const e = entries.find((x) => x.driverIdx === idx);
+      if (!e) continue;
+      let d = e.dnf ? -5 : e.pos <= 3 ? 10 : e.pos <= 10 ? 4 : 0;
+      if (acc.cars.length === 2 && acc.carBonus[idx] < acc.carBonus[1 - idx]) d += e.jealous ? -14 : -7;
+      acc.morale[idx] = clamp(Math.round(acc.morale[idx] + d), 5, 100);
+    }
+
+    const delivered = deliver(acc);
+
+    const clean = acc.greyParts.length === 0 && !acc.inspector && !acc.tipTeamId;
+    const before = acc.suspicion;
+    const fitted = acc.greyParts.length;
+    acc.suspicion = clamp(before + (fitted ? 8 * fitted : clean ? -10 : -3), 0, 100);
+    let probe = false;
+    if (before >= 100) {
+      acc.budgetM = Math.max(-5, r2(acc.budgetM - 5));
+      career.teamPts[acc.teamId] = Math.max(0, (career.teamPts[acc.teamId] || 0) - 15);
+      acc.suspicion = 40;
+      probe = true;
+    }
+
+    const ins = inspection || { kind: "none", amountM: 0, partId: null };
+    acc.inspector = false;
+    acc.tipped = false;
+    acc.tipTeamId = null;
+    acc.intel = false;
+    acc.softWear = false;
+    acc.offers = career.shady ? rollOffers(career, rng) : [];
+
+    const report = {
+      points: r2(points),
+      prizeM,
+      sponsorId: acc.sponsorId,
+      sponsorMet,
+      sponsorM,
+      costsM,
+      delivered,
+      inspection: { kind: ins.kind, amountM: ins.amountM, partId: ins.partId },
+      probe,
+      suspicion: acc.suspicion,
+    };
+    career.lastGp[who] = report;
+    return report;
+  }
+
+  function developAI(career, catalog, teams, rng = Math.random) {
+    const list = Array.isArray(teams) ? teams : teamsList();
+    const owned = new Set([career.accounts.host, career.accounts.guest].filter(Boolean).map((a) => a.teamId));
+    const ai = list.filter((t) => !owned.has(t.id) && career.teamsDev[t.id]);
+    const count = Math.min(ai.length, 4 + Math.floor(rng() * 3));
+    const picks = shuffle(ai, rng).slice(0, count);
+    const mult = clamp(12 / career.seasonLen, 0.5, 1.6);
+    for (const t of picks) {
+      const dev = career.teamsDev[t.id];
+      if (rng() < 0.5) {
+        dev.carPerf = Math.max(dev.carPerf, Math.min(99.5, dev.carPerf + 1.0 * mult));
+      } else {
+        const k = ["reliability", "pitSkill", "strategyIQ"][Math.floor(rng() * 3)];
+        dev[k] = Math.max(dev[k], Math.min(98, dev[k] + 2));
+      }
+      if (career.shady && t.riskAppetite >= 0.48 && !dev.greyPartId && rng() < 0.16 && catalog.length) {
+        dev.greyPartId = catalog[Math.floor(rng() * catalog.length)].id;
+      }
+    }
+    return picks.length;
+  }
+
+  // ---------- Season end ----------
+
+  function openCouncil(career, teams, rng = Math.random, opts = {}) {
+    if (!career.mgmt) return null;
+    if (career.council && career.council.season === career.season) return career.council;
+
+    const ids = Array.isArray(teams) && teams.length
+      ? teams.map((t) => t.id).filter((id) => career.teamsDev[id])
+      : Object.keys(career.teamsDev);
+    const order = ids
+      .slice()
+      .sort(
+        (a, b) =>
+          (career.teamPts[b] || 0) - (career.teamPts[a] || 0) || career.teamsDev[b].carPerf - career.teamsDev[a].carPerf
+      );
+    const posOf = (id) => {
+      const i = order.indexOf(id);
+      return i < 0 ? order.length + 1 : i + 1;
+    };
+
+    const wcc = { host: null, guest: null };
+    for (const who of ["host", "guest"]) {
+      const acc = career.accounts[who];
+      if (!acc) continue;
+      const pos = posOf(acc.teamId);
+      const share = acc.cars.length === 1 ? 0.5 : 1;
+      const prizeM = r2((14 - (pos - 1) * 0.85) * 0.7 * share);
+      const met = pos <= acc.goalPos;
+      const bonusM = met ? 3 * share : 0;
+      const strikes = opts.noPay ? acc.strikes : met ? Math.max(0, acc.strikes - 1) : acc.strikes + 1;
+      if (!opts.noPay) {
+        acc.strikes = strikes;
+        acc.budgetM = r2(acc.budgetM + prizeM + bonusM);
+      }
+      const solo = opts.session !== undefined ? opts.session === null : career.mp === null;
+      const fired = strikes >= 2 && solo && (who === "host" || career.mp !== "rivals");
+      wcc[who] = { pos, prizeM, met, bonusM, strikes, fired };
+    }
+
+    const pool = fiaCat().filter((p) => career.extras[p.id] !== true);
+    const picks = shuffle(pool, rng)
+      .slice(0, 3)
+      .map((p) => ({ id: p.id, aiYes: 4 + Math.floor(rng() * 3) }));
+    const council = {
+      season: career.season,
+      picks,
+      votes: { host: [null, null, null], guest: [null, null, null] },
+      wcc,
+    };
+    career.council = council;
+    return council;
+  }
+
+  function tally(career, i) {
+    const c = career.council;
+    if (!c || !c.picks[i]) return { yes: 0, no: 0, passed: false };
+    let yes = c.picks[i].aiYes;
+    let no = 10 - c.picks[i].aiYes;
+    for (const who of ["host", "guest"]) {
+      const v = c.votes[who][i];
+      if (v === "yes") yes++;
+      else if (v === "no") no++;
+    }
+    return { yes, no, passed: yes > no };
+  }
+
+  function nextSeason(career, baseTeams, rng = Math.random, extras) {
+    for (const r of RULE_IDS) career.activeRules[r] = false;
+    if (career.council) {
+      career.council.picks.forEach((pick, i) => {
+        if (RULE_IDS.includes(pick.id) && tally(career, i).passed) career.activeRules[pick.id] = true;
+      });
+    }
+    const accs = [career.accounts.host, career.accounts.guest].filter(Boolean);
+    if (career.activeRules.underdogSub) {
+      for (const a of accs) a.budgetM = r2(a.budgetM + 3.5 * (a.cars.length === 1 ? 0.5 : 1));
+    }
+    if (extras && typeof extras === "object") {
+      career.extras = sanitizeExtras(extras);
+      if (career.mgmt) career.extras.equalCars = false;
+    }
+
+    const base = Array.isArray(baseTeams) ? baseTeams : teamsList();
+    for (const id of Object.keys(career.teamsDev)) {
+      const b = base.find((t) => t.id === id);
+      if (!b) continue;
+      const d = career.teamsDev[id];
+      d.carPerf = r1(b.carPerf + (d.carPerf - b.carPerf) * 0.5);
+      for (const k of ["reliability", "pitSkill", "strategyIQ"]) {
+        if (typeof b[k] === "number") d[k] = Math.round(b[k] + (d[k] - b[k]) * 0.6);
+      }
+    }
+
+    for (const a of accs) {
+      deliver(a);
+      a.carBonus = a.carBonus.map((x) => r1(x * 0.5));
+      a.suspicion = Math.round(a.suspicion * 0.5);
+      a.goalPos = goalFor(career, a.teamId);
+      a.offers = career.shady ? rollOffers(career, rng) : [];
+      a.softWear = false;
+      a.intel = false;
+      a.inspector = false;
+      a.tipped = false;
+      a.tipTeamId = null;
+    }
+
+    career.season += 1;
+    career.roundIdx = 0;
+    for (const k of Object.keys(career.teamPts)) career.teamPts[k] = 0;
+    for (const k of Object.keys(career.driverPts)) career.driverPts[k] = 0;
+    career.council = null;
+    career.gpDone = false;
+    career.seasonOver = false;
+    career.lastGp = { host: null, guest: null };
+    career.wx = null;
+    return career;
+  }
+
+  function jobOffers(career, teams, rng = Math.random) {
+    const host = career.accounts.host;
+    if (!host) return [];
+    const own = career.teamsDev[host.teamId].carPerf;
+    const list = Array.isArray(teams) ? teams : teamsList();
+    const others = list.map((t) => t.id).filter((id) => id !== host.teamId && career.teamsDev[id] && !(career.accounts.guest && career.accounts.guest.teamId === id));
+    const worse = others.filter((id) => career.teamsDev[id].carPerf < own);
+    const picks = shuffle(worse, rng).slice(0, 3);
+    if (picks.length < 3) {
+      const rest = others
+        .filter((id) => !picks.includes(id))
+        .sort((a, b) => career.teamsDev[a].carPerf - career.teamsDev[b].carPerf);
+      picks.push(...rest.slice(0, 3 - picks.length));
+    }
+    return picks.map((id) => ({ teamId: id }));
+  }
+
+  function switchTeam(career, teamId, teams, rng = Math.random) {
+    const list = Array.isArray(teams) ? teams : teamsList();
+    const t = list.find((x) => x.id === teamId);
+    if (!t || !career.teamsDev[teamId]) return career;
+    if (career.accounts.host) bakeAccount(career, career.accounts.host);
+    career.accounts.host = newAccount(t, career, [0, 1], rng);
+    if (career.council && career.council.wcc) {
+      for (const w of ["host", "guest"]) {
+        if (career.council.wcc[w]) career.council.wcc[w].fired = false;
+      }
+    }
+    return career;
+  }
+
+  function rule(career, extras, id) {
+    if (extras && extras[id] === true) return true;
+    return !!(career && career.activeRules && career.activeRules[id] === true);
+  }
+
+  // ---------- Persistence ----------
+
+  function sanitizeAccount(a, teamsDev) {
+    if (!isObj(a) || typeof a.teamId !== "string" || !safeKey(a.teamId) || !own(teamsDev, a.teamId)) return null;
+    const cars = Array.isArray(a.cars) ? [...new Set(a.cars.filter((c) => c === 0 || c === 1))].sort() : [];
+    if (cars.length < 1 || cars.length > 2) return null;
+    const pair = (v, lo, hi, d) => [0, 1].map((i) => num(Array.isArray(v) ? v[i] : undefined, lo, hi, d));
+    const staffIn = isObj(a.staff) ? a.staff : {};
+    const lvl = (v) => Math.round(num(v, 0, 2, 0));
+    const pending = Array.isArray(a.pending)
+      ? a.pending
+          .slice(0, 4)
+          .filter(isObj)
+          .map((p) => ({
+            cars: Array.isArray(p.cars) ? [...new Set(p.cars.filter((c) => c === 0 || c === 1))] : [],
+            bonus: num(p.bonus, 0, 12, 0),
+          }))
+          .filter((p) => p.cars.length > 0)
+      : [];
+    const greyParts = Array.isArray(a.greyParts) ? [...new Set(a.greyParts.filter(greyOk))].slice(0, 2) : [];
+    const offers = Array.isArray(a.offers)
+      ? a.offers
+          .slice(0, 4)
+          .filter((o) => isObj(o) && typeof o.id === "string" && ID_RE.test(o.id) && OFFER_KINDS.includes(o.kind))
+          .map((o) => ({ id: o.id, kind: o.kind, costM: num(o.costM, 0, 50, 0) }))
+      : [];
+    const tipTeamId = typeof a.tipTeamId === "string" && safeKey(a.tipTeamId) && own(teamsDev, a.tipTeamId) ? a.tipTeamId : null;
+    return {
+      teamId: a.teamId,
+      cars,
+      budgetM: num(a.budgetM, -1000, 100000, 0),
+      morale: pair(a.morale, 5, 100, 82),
+      carBonus: pair(a.carBonus, 0, 12, 0),
+      pending,
+      carDone: a.carDone === true,
+      greyParts,
+      t34Ammo: Math.round(num(a.t34Ammo, 0, 2, 0)),
+      sponsorId: sponsorOk(a.sponsorId) ? a.sponsorId : null,
+      suspicion: num(a.suspicion, 0, 100, 0),
+      staff: { tech: lvl(staffIn.tech), strat: lvl(staffIn.strat), pit: lvl(staffIn.pit) },
+      inspector: a.inspector === true,
+      tipped: a.tipped === true,
+      tipTeamId,
+      intel: a.intel === true,
+      softWear: a.softWear === true,
+      offers,
+      strikes: Math.round(num(a.strikes, 0, 9, 0)),
+      goalPos: Math.round(num(a.goalPos, 1, 30, 1)),
+      spentM: num(a.spentM, 0, 1000000, 0),
+    };
+  }
+
+  function sanitizeReport(r) {
+    if (!isObj(r)) return null;
+    const ins = isObj(r.inspection) ? r.inspection : {};
+    return {
+      points: num(r.points, -100000, 100000, 0),
+      prizeM: num(r.prizeM, -100000, 100000, 0),
+      sponsorId: sponsorOk(r.sponsorId) ? r.sponsorId : null,
+      sponsorMet: r.sponsorMet === true,
+      sponsorM: num(r.sponsorM, -100000, 100000, 0),
+      costsM: num(r.costsM, -100000, 100000, 0),
+      delivered: num(r.delivered, 0, 12, 0),
+      inspection: {
+        kind: INSPECT_KINDS.includes(ins.kind) ? ins.kind : "none",
+        amountM: num(ins.amountM, -100000, 100000, 0),
+        partId: greyOk(ins.partId) ? ins.partId : null,
+      },
+      probe: r.probe === true,
+      suspicion: num(r.suspicion, 0, 100, 0),
+    };
+  }
+
+  function sanitizeWcc(w) {
+    if (!isObj(w)) return null;
+    return {
+      pos: Math.round(num(w.pos, 1, 99, 1)),
+      prizeM: num(w.prizeM, -1000, 1000, 0),
+      met: w.met === true,
+      bonusM: num(w.bonusM, -1000, 1000, 0),
+      strikes: Math.round(num(w.strikes, 0, 9, 0)),
+      fired: w.fired === true,
+    };
+  }
+
+  function sanitizeCouncil(c) {
+    if (!isObj(c) || !Number.isInteger(c.season)) return null;
+    const ids = fiaIds();
+    const picks = Array.isArray(c.picks)
+      ? c.picks
+          .slice(0, 3)
+          .filter((p) => isObj(p) && ids.includes(p.id))
+          .map((p) => ({ id: p.id, aiYes: Math.round(num(p.aiYes, 0, 10, 5)) }))
+      : [];
+    const votesIn = isObj(c.votes) ? c.votes : {};
+    const wccIn = isObj(c.wcc) ? c.wcc : {};
+    const votes = {};
+    const wcc = {};
+    for (const who of ["host", "guest"]) {
+      const v = Array.isArray(votesIn[who]) ? votesIn[who] : [];
+      votes[who] = [0, 1, 2].map((i) => (v[i] === "yes" || v[i] === "no" ? v[i] : null));
+      wcc[who] = sanitizeWcc(wccIn[who]);
+    }
+    return { season: c.season, picks, votes, wcc };
+  }
+
+  function sanitizeCareer(raw) {
+    if (!isObj(raw)) return null;
+    const cfg = sanitizeConfig({ preset: raw.preset, mgmt: raw.mgmt, shady: raw.shady, extras: raw.extras, len: raw.seasonLen });
+
+    const circIds = circuits().map((c) => c.id);
+    const calendarIds = Array.isArray(raw.calendarIds)
+      ? [...new Set(raw.calendarIds.filter((id) => typeof id === "string" && circIds.includes(id)))].slice(0, 24)
+      : [];
+    if (calendarIds.length === 0) return null;
+    const roundIdx = raw.roundIdx;
+    if (!Number.isInteger(roundIdx) || roundIdx < 0 || roundIdx >= calendarIds.length) return null;
+
+    const pts = (m) => {
+      if (!isObj(m)) return null;
+      const out = {};
+      let n = 0;
+      for (const k of Object.keys(m)) {
+        if (!safeKey(k)) continue;
+        if (++n > 60) break;
+        out[k] = num(m[k], 0, 9999, 0);
+      }
+      return out;
+    };
+    const driverPts = pts(raw.driverPts);
+    const teamPts = pts(raw.teamPts);
+    if (!driverPts || !teamPts) return null;
+
+    const teamsDev = {};
+    if (isObj(raw.teamsDev)) {
+      let n = 0;
+      for (const id of Object.keys(raw.teamsDev)) {
+        if (!safeKey(id)) continue;
+        if (++n > 60) break;
+        const d = raw.teamsDev[id];
+        if (!isObj(d)) continue;
+        teamsDev[id] = {
+          carPerf: num(d.carPerf, 0, 104, 80),
+          reliability: num(d.reliability, 0, 99, 80),
+          pitSkill: num(d.pitSkill, 0, 99, 80),
+          strategyIQ: num(d.strategyIQ, 0, 99, 80),
+          greyPartId: greyOk(d.greyPartId) ? d.greyPartId : null,
+        };
+      }
+    }
+    if (cfg.mgmt && Object.keys(teamsDev).length === 0) return null;
+
+    const rulesIn = isObj(raw.activeRules) ? raw.activeRules : {};
+    const activeRules = {};
+    for (const r of RULE_IDS) activeRules[r] = rulesIn[r] === true;
+
+    const accounts = { host: null, guest: null };
+    const council = cfg.mgmt ? sanitizeCouncil(raw.council) : null;
+    if (cfg.mgmt && isObj(raw.accounts)) {
+      accounts.host = sanitizeAccount(raw.accounts.host, teamsDev);
+      accounts.guest = sanitizeAccount(raw.accounts.guest, teamsDev);
+    }
+
+    const feed = Array.isArray(raw.feed)
+      ? raw.feed
+          .slice(0, 20)
+          .filter((f) => isObj(f) && (f.who === "host" || f.who === "guest") && typeof f.act === "string" && ACT_RE.test(f.act))
+          .map((f) => ({
+            who: f.who,
+            act: f.act,
+            costM: num(f.costM, 0, 100000, 0),
+            round: Math.round(num(f.round, 0, 999, 0)),
+            season: Math.round(num(f.season, 1, 999, 1)),
+          }))
+      : [];
+
+    const lg = isObj(raw.lastGp) ? raw.lastGp : {};
+
+    return {
+      v: 2,
+      seed: Math.round(num(raw.seed, 0, 1e10, 0)),
+      active: true,
+      preset: cfg.preset,
+      mgmt: cfg.mgmt,
+      shady: cfg.shady,
+      extras: cfg.extras,
+      season: Math.round(num(raw.season, 1, 999, 1)),
+      seasonLen: cfg.len,
+      calendarIds,
+      roundIdx,
+      driverPts,
+      teamPts,
+      teamsDev,
+      activeRules,
+      mp: raw.mp === "rivals" || raw.mp === "coop" ? raw.mp : null,
+      accounts,
+      council,
+      feed,
+      lastGp: { host: sanitizeReport(lg.host), guest: sanitizeReport(lg.guest) },
+      gpDone: raw.gpDone === true,
+      seasonOver: raw.seasonOver === true,
+      wx: raw.wx && typeof raw.wx === "object" ? raw.wx : null,
+    };
+  }
+
+  function migrateChampionship(raw) {
+    if (!isObj(raw)) return null;
+    const career = newCareer({
+      config: { preset: "casual", mgmt: false, shady: false, extras: {}, len: 24 },
+      teams: teamsList(),
+      seasonLen: 24,
+      calendarIds: circuits().map((c) => c.id),
+    });
+    career.roundIdx = raw.roundIdx;
+    if (isObj(raw.driverPts)) career.driverPts = raw.driverPts;
+    if (isObj(raw.teamPts)) career.teamPts = raw.teamPts;
+    if (Number.isInteger(raw.season)) career.season = raw.season;
+    career.seasonOver = raw.seasonOver === true;
+    if (raw.wx && typeof raw.wx === "object") career.wx = raw.wx;
+    return sanitizeCareer(career);
+  }
+
+  function migrateBinotto(raw, hostTeamId, rng = Math.random) {
+    if (!isObj(raw)) return null;
+    const seasonLen = SEASON_LENS.includes(raw.seasonLen) ? raw.seasonLen : 12;
+    const cal = Array.isArray(raw.calendarIds) ? raw.calendarIds : binottoCal()[seasonLen] || [];
+    const career = newCareer({
+      config: {
+        preset: "binotto",
+        mgmt: true,
+        shady: true,
+        extras: { qualy: true, cannon: raw.t34Enabled ? "normal" : "off" },
+        len: seasonLen,
+      },
+      teams: teamsList(),
+      seasonLen,
+      calendarIds: cal,
+    });
+    if (Number.isInteger(raw.season)) career.season = raw.season;
+    career.roundIdx = raw.roundIdx;
+    if (isObj(raw.driverPts)) career.driverPts = raw.driverPts;
+    if (isObj(raw.teamPts)) career.teamPts = raw.teamPts;
+    if (isObj(raw.teamsDev)) career.teamsDev = raw.teamsDev;
+    if (isObj(raw.activeRules)) career.activeRules = raw.activeRules;
+    if (raw.wx && typeof raw.wx === "object") career.wx = raw.wx;
+    career.seasonOver = raw.seasonOver === true;
+
+    // A custom team may not be on the grid yet: its saved entry is enough
+    const team = teamsList().find((t) => t.id === hostTeamId) || { id: hostTeamId };
+    if (career.teamsDev[team.id]) {
+      const acc = newAccount(team, career, [0, 1], rng);
+      acc.budgetM = num(raw.budgetM, -1000, 100000, acc.budgetM);
+      if (Array.isArray(raw.morale)) acc.morale = raw.morale.slice(0, 2);
+      const cb = raw.carBonus;
+      acc.carBonus = [0, 1].map((i) => Math.min(12, num(Array.isArray(cb) ? cb[i] : cb, 0, 12, 0)));
+      acc.greyParts = Array.isArray(raw.greyParts) ? raw.greyParts.slice(0, 2) : [];
+      acc.t34Ammo = raw.t34Ammo;
+      acc.sponsorId = raw.selectedSponsorId ?? null;
+      acc.cars = [0, 1];
+      career.accounts.host = acc;
+    }
+
+    if (raw.seasonOver === true && raw._wccPaidSeason === raw.season) {
+      const council = openCouncil(career, teamsList(), rng, { noPay: true });
+      const old = isObj(raw.fiaPicks) && Array.isArray(raw.fiaPicks.picks) ? raw.fiaPicks.picks.slice(0, 3).filter(isObj) : [];
+      const ids = fiaIds();
+      if (council && old.length === 3 && old.every((p) => ids.includes(p.id)) && new Set(old.map((p) => p.id)).size === 3) {
+        council.picks = old.map((p) => ({ id: p.id, aiYes: num(p.aiYes, 0, 10, 5) }));
+      }
+    }
+    return sanitizeCareer(career);
+  }
+
+  const API = {
+    PRESETS,
+    EXTRAS,
+    DEV,
+    SEASON_LENS,
+    STAFF,
+    r2,
+    lenScale,
+    sanitizeExtras,
+    sanitizeConfig,
+    newCareer,
+    newAccount,
+    availableSponsors,
+    goalFor,
+    ensureAccounts,
+    greyBonus,
+    effective,
+    quote,
+    apply,
+    rollOffers,
+    inspect,
+    applyTips,
+    inspectAI,
+    settle,
+    developAI,
+    openCouncil,
+    tally,
+    nextSeason,
+    jobOffers,
+    switchTeam,
+    rule,
+    sanitizeCareer,
+    migrateChampionship,
+    migrateBinotto,
+  };
+
+  if (typeof window !== "undefined") window.FMRules = API;
+  if (typeof module !== "undefined" && module.exports) module.exports = API;
+})();

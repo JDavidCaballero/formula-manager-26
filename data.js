@@ -1031,9 +1031,9 @@ const SPONSOR_POOL = [
 ];
 
 const GREY_PARTS_CATALOG = [
-  { id: "mini_drs",   icon: "🪶", name: "Alerón Mini-DRS Flexible",          desc: "Ranura superior que cede a alta velocidad (+2.5 Auto)", costM: 1.6, perfBonus: 2.5, fiaRisk: 0.18 },
-  { id: "flex_floor", icon: "🛹", name: "Fondo Plano de Titanio Móvil",      desc: "Patín con resorte oculto para ir más bajo (+3.5 Auto)", costM: 2.1, perfBonus: 3.5, fiaRisk: 0.26 },
-  { id: "fuel_2019",  icon: "⛽", name: "Bypass Sensor Flujo 'Maranello 19'", desc: "Pulso eléctrico entre lecturas FIA (+5.0 Auto · Alto riesgo)", costM: 2.7, perfBonus: 5.0, fiaRisk: 0.36 },
+  { id: "mini_drs",   icon: "🪶", name: "Alerón Mini-DRS Flexible",          desc: "Ranura superior que cede a alta velocidad (+2.5 Auto)", costM: 2.8, perfBonus: 2.5, fiaRisk: 0.18 },
+  { id: "flex_floor", icon: "🛹", name: "Fondo Plano de Titanio Móvil",      desc: "Patín con resorte oculto para ir más bajo (+3.5 Auto)", costM: 3.7, perfBonus: 3.5, fiaRisk: 0.26 },
+  { id: "fuel_2019",  icon: "⛽", name: "Bypass Sensor Flujo 'Maranello 19'", desc: "Pulso eléctrico entre lecturas FIA (+5.0 Auto · Alto riesgo)", costM: 4.7, perfBonus: 5.0, fiaRisk: 0.36 },
 ];
 
 const FIA_RULE_PROPOSALS = [

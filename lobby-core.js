@@ -15,7 +15,8 @@
   const MAX_DEPTH = 8;
   const MAX_LAP_LOOSE = 200;
   const BANNED_KEYS = new Set(["__proto__", "constructor", "prototype"]);
-  const GAME_MODES = ["single", "championship", "binotto"];
+  const GAME_MODES = ["single", "career"];
+  const PV = 2; // protocol version: snapshots and guest messages with another pv are ignored
   const REJECT_REASONS = ["team_taken", "bad_team"];
   const PHASES = ["LIGHTS", "QUALY", "RACING", "RED_FLAG", "FINISHED", "ABANDONED"];
   const PIT_STATES = ["TRACK", "PIT_IN", "PIT_BOX", "PIT_OUT", "PIT", "BOX"];
@@ -27,6 +28,24 @@
   const MAX_WEATHER = 200;
   const NET_LIMITS = Object.freeze({ depth: MAX_DEPTH, arr: MAX_ARR, text: MAX_TEXT });
   const SAVED_LIMITS = Object.freeze({ depth: 14, arr: 5000, text: 2000 });
+
+  // rules.js (FMRules): resolved on every call, so load order does not matter.
+  const rules = () => (typeof window !== "undefined" && window.FMRules) || (typeof FMRules !== "undefined" ? FMRules : null) || (typeof require === "function" ? require("./rules.js") : null);
+
+  // Calls FMRules[name](arg); falls back when rules.js is not loaded.
+  function rulesCall(name, arg, fallback) {
+    const R = rules();
+    return R && typeof R[name] === "function" ? R[name](arg) : fallback;
+  }
+
+  function defaultCfg() {
+    return { preset: "casual", mgmt: false, shady: false, extras: {}, len: 12 };
+  }
+
+  // Room config (preset, layers, extras, season length), always sanitized by FMRules.
+  function cfgOf(x) {
+    return rulesCall("sanitizeConfig", isObj(x) ? x : {}, defaultCfg());
+  }
 
   // ===== primitives =====
   function isObj(v) {
@@ -385,12 +404,12 @@
       type: "LOBBY_SNAP",
       lid: m.lid,
       ver: m.ver,
+      pv: int(m.pv, 0, 1e9, 0),
       stage,
       key: isKey(m.key) ? m.key : stage + ":0",
       mpMode: m.mpMode === "coop" ? "coop" : "rivals",
       gameMode: GAME_MODES.includes(m.gameMode) ? m.gameMode : "single",
-      seasonLen: Number.isInteger(m.seasonLen) && m.seasonLen > 0 ? m.seasonLen : null,
-      t34: !!m.t34,
+      cfg: cfgOf(m.cfg),
       circuitId: isId(m.circuitId) ? m.circuitId : null,
       round: normRound(m.round),
       teamsLocked: !!m.teamsLocked,
@@ -423,6 +442,7 @@
       type: "LOBBY_GUEST",
       gsid: m.gsid,
       rev: m.rev,
+      pv: int(m.pv, 0, 1e9, 0),
       lid: isId(m.lid) ? m.lid : null,
       teamId: isId(m.teamId) ? m.teamId : null,
       myTeam: sanitizeMyTeam(m.myTeam, "myteam_p2"),
@@ -481,6 +501,7 @@
       flag01(t[17]),
       num(t[18], 0, 600, 0),
       num(t[19], 0, 10, 0),
+      num(t[20], 0, 100, 35), // tireHeat
     ];
   }
 
@@ -583,6 +604,7 @@
     put(m, "reverseTop8", boolOr(m.reverseTop8));
     put(m, "t34Enabled", boolOr(m.t34Enabled));
     put(m, "gameMode", oneOf(m.gameMode, GAME_MODES, "single"));
+    m.extras = rulesCall("sanitizeExtras", m.extras, {});
     put(m, "mpMode", oneOf(m.mpMode, MP_MODES, "rivals"));
     put(m, "guestT34Ammo", int(m.guestT34Ammo, 0, 99, 0));
     put(m, "circuitId", idOrNull(m.circuitId));
@@ -639,6 +661,35 @@
     if (Array.isArray(m.results)) m.results = m.results.map((r) => sanitizeFinishRow(r)).filter(Boolean).slice(0, MAX_CARS);
     else put(m, "results", undefined);
     return m;
+  }
+
+  // Action ids such as "car-both" or "bribe-yes-1".
+  function actOk(v) {
+    return typeof v === "string" && /^[A-Za-z0-9_\-]{1,60}$/.test(v);
+  }
+
+  function matchOr(v, re) {
+    return typeof v === "string" && re.test(v) ? v : null;
+  }
+
+  function normCareerSync(m) {
+    const n = Number.isInteger(m.n) && m.n >= 0 && m.n <= 1e15 ? m.n : null;
+    if (n === null) return null;
+    const a = isObj(m.ack) ? m.ack : null;
+    const ack =
+      a && isId(a.id)
+        ? {
+            id: a.id,
+            ok: a.ok === true,
+            reason: matchOr(a.reason, /^[a-z0-9_]{1,30}$/),
+            note: matchOr(a.note, /^[a-z0-9_]{1,30}$/),
+            act: matchOr(a.act, /^[A-Za-z0-9_\-]{1,60}$/),
+            costM: num(a.costM, 0, 1e5, 0),
+          }
+        : null;
+    const career = m.career ? rulesCall("sanitizeCareer", m.career, null) : null;
+    if (career) career.wx = null; // weather is never synced in the career
+    return { type: "CAREER_SYNC", n, canBuy: m.canBuy === true, seasonEnd: m.seasonEnd === true, career, ack };
   }
 
   function sanitizeMessage(msg) {
@@ -699,6 +750,10 @@
         return isId(m.lid) && isInt(m.ver) ? normSnap(m) : null;
       case "LOBBY_GUEST":
         return isId(m.gsid) && isInt(m.rev) ? normGuestMsg(m) : null;
+      case "CAREER_SYNC":
+        return normCareerSync(m);
+      case "FAC_CMD":
+        return isId(m.id) && actOk(m.act) ? { type: "FAC_CMD", id: m.id, act: m.act } : null;
       default:
         return null;
     }
@@ -719,6 +774,7 @@
     let guestEditAt = -Infinity;
     let guestEditingRaw = false;
     let lastGuestAt = 0;
+    let lastVersionAt = -Infinity;
     const retired = [];
     const seenReact = [];
 
@@ -735,8 +791,7 @@
         n: 0,
         mpMode: "rivals",
         gameMode: "single",
-        seasonLen: null,
-        t34: false,
+        cfg: defaultCfg(),
         circuitId: null,
         round: null,
         teamsLocked: false,
@@ -744,7 +799,8 @@
         cd: 0,
         host: { teamId: null, myTeam: null, ready: false, editing: false, plans: null },
         guest: emptyGuest(),
-        forecast: null,
+        forecast: null, // host's own view
+        gForecast: null, // guest's view, sent to the guest instead of forecast
         ack: { gsid: null, rev: 0, reject: null },
       };
     }
@@ -772,16 +828,16 @@
 
     function build(full) {
       const showPlans = full || S.mpMode === "coop";
-      return clone({
+      const c = clone({
         type: "LOBBY_SNAP",
         lid: S.lid,
         ver: S.ver,
+        pv: PV,
         stage: S.stage,
         key: S.key,
         mpMode: S.mpMode,
         gameMode: S.gameMode,
-        seasonLen: S.seasonLen,
-        t34: S.t34,
+        cfg: S.cfg,
         circuitId: S.circuitId,
         round: S.round,
         teamsLocked: S.teamsLocked,
@@ -798,6 +854,9 @@
         forecast: S.forecast,
         ack: S.ack,
       });
+      // full() carries the guest's forecast too, so a restore keeps both views
+      if (full) c.gForecast = clone(S.gForecast);
+      return c;
     }
 
     function snap() {
@@ -817,7 +876,18 @@
     function sendSnap() {
       if (!connected) return;
       lastSendAt = nowOf(o);
-      io.send(snap());
+      const m = snap();
+      if (S.gForecast !== null) m.forecast = clone(S.gForecast); // the guest sees its own forecast
+      io.send(m);
+    }
+
+    // Both players get the same weather facts; only the guest view may differ in what is shown.
+    function applyForecasts() {
+      const f = typeof o.makeForecast === "function" ? o.makeForecast() : null;
+      S.forecast = publicForecast(f);
+      const g = f && f.guestView ? publicForecast(f.guestView) : null;
+      if (g) g.startsWet = !!(S.forecast && S.forecast.startsWet);
+      S.gForecast = g;
     }
 
     function retire(gsid) {
@@ -840,13 +910,21 @@
 
     function enterStrategy() {
       enterStage("strategy");
-      S.forecast = publicForecast(typeof o.makeForecast === "function" ? o.makeForecast() : null);
+      applyForecasts();
       S.host.plans = defaultPlans(S.forecast);
       S.guest.plans = defaultPlans(S.forecast);
       S.guest.planKey = S.key;
       hostEditAt = -Infinity;
       guestEditAt = -Infinity;
       guestEditingRaw = false;
+    }
+
+    // Recomputes both forecasts during strategy; plans, ready and key stay as they are.
+    function refreshForecast() {
+      if (S.stage !== "strategy") return false;
+      applyForecasts();
+      commit("forecast");
+      return true;
     }
 
     function enterGrid() {
@@ -898,8 +976,7 @@
     function setFormat(p) {
       if (!canEditRoom() || !isObj(p)) return false;
       if (GAME_MODES.includes(p.gameMode)) S.gameMode = p.gameMode;
-      if (Number.isInteger(p.seasonLen) && p.seasonLen >= 1 && p.seasonLen <= 50) S.seasonLen = p.seasonLen;
-      if (typeof p.t34 === "boolean") S.t34 = p.t34;
+      if (isObj(p.cfg)) S.cfg = cfgOf(p.cfg);
       if (p.circuitId === null || (p.circuitId !== undefined && circuitExists(p.circuitId))) S.circuitId = p.circuitId;
       commit("format");
       return true;
@@ -1004,15 +1081,22 @@
     }
 
     function returnTo(stage, opt) {
-      const target = stage === "strategy" && S.mpMode === "rivals" && !S.guest.teamId ? "teams" : stage;
-      if (!["strategy", "circuit", "teams"].includes(target)) return false;
+      if (!["strategy", "circuit", "teams"].includes(stage)) return false;
       const p = isObj(opt) ? opt : {};
+      if (p.hostTeamId !== undefined) S.host.teamId = isId(p.hostTeamId) ? p.hostTeamId : null;
+      // Guest team and car are restored before the target stage is decided.
+      const hostTeam = S.host.teamId;
+      if (isObj(p.guestMyTeam)) S.guest.myTeam = sanitizeMyTeam(p.guestMyTeam, "myteam_p2");
+      if (isId(p.guestTeamId) && S.mpMode === "rivals" && p.guestTeamId !== hostTeam) {
+        const ok = p.guestTeamId === "myteam_p2" ? !!S.guest.myTeam : teamExists(p.guestTeamId);
+        if (ok) S.guest.teamId = p.guestTeamId;
+      }
+      const target = stage === "strategy" && S.mpMode === "rivals" && !S.guest.teamId ? "teams" : stage;
       if (typeof p.teamsLocked === "boolean") S.teamsLocked = p.teamsLocked;
       if (p.round !== undefined) S.round = normRound(p.round);
       if (p.circuitId === null || (p.circuitId !== undefined && circuitExists(p.circuitId))) S.circuitId = p.circuitId;
       if (GAME_MODES.includes(p.gameMode)) S.gameMode = p.gameMode;
-      if (Number.isInteger(p.seasonLen) && p.seasonLen >= 1 && p.seasonLen <= 50) S.seasonLen = p.seasonLen;
-      if (p.hostTeamId !== undefined) S.host.teamId = isId(p.hostTeamId) ? p.hostTeamId : null;
+      if (isObj(p.cfg)) S.cfg = cfgOf(p.cfg);
       if (target === "strategy") {
         enterStrategy();
       } else {
@@ -1041,7 +1125,19 @@
       commit("guestLeft");
     }
 
+    // Another protocol version: tell the UI (at most every 5 s) and ignore the message.
+    function versionOk(m) {
+      if (m.pv === PV) return true;
+      const t = nowOf(o);
+      if (t - lastVersionAt >= 5000) {
+        lastVersionAt = t;
+        io.change("version");
+      }
+      return false;
+    }
+
     function onGuest(m) {
+      if (!versionOk(m)) return;
       if (retired.includes(m.gsid)) return;
       if (S.lid && m.lid && m.lid !== S.lid) return;
       const now = nowOf(o);
@@ -1212,8 +1308,7 @@
         n: Number.isFinite(n) ? n : 0,
         mpMode: m.mpMode,
         gameMode: m.gameMode,
-        seasonLen: m.seasonLen,
-        t34: m.t34,
+        cfg: m.cfg,
         circuitId: m.circuitId,
         round: m.round,
         teamsLocked: m.teamsLocked,
@@ -1229,6 +1324,7 @@
           again: m.guest.again,
         }),
         forecast: m.forecast,
+        gForecast: publicForecast(raw.gForecast),
         ack: m.ack,
       };
       launched = false;
@@ -1259,6 +1355,7 @@
       raceStarted,
       raceFinished,
       returnTo,
+      refreshForecast,
       guestLeft,
       guestSilent,
       close,
@@ -1293,6 +1390,7 @@
     let lastReactAt = -Infinity;
     let editAt = -Infinity;
     let rejectSeenRev = -1;
+    let lastVersionAt = -Infinity;
     const seenReact = [];
 
     function acked() {
@@ -1304,6 +1402,7 @@
         type: "LOBBY_GUEST",
         gsid,
         rev,
+        pv: PV,
         lid: snapState ? snapState.lid : null,
         teamId: own.teamId,
         myTeam: clone(own.myTeam),
@@ -1340,7 +1439,18 @@
       );
     }
 
+    function versionOk(m) {
+      if (m.pv === PV) return true;
+      const t = nowOf(o);
+      if (t - lastVersionAt >= 5000) {
+        lastVersionAt = t;
+        io.change("version");
+      }
+      return false;
+    }
+
     function onSnap(m) {
+      if (!versionOk(m)) return;
       if (snapState && snapState.lid === m.lid && m.ver <= snapState.ver) return;
       const t = nowOf(o);
       const newRoom = !!snapState && snapState.lid !== m.lid;
@@ -1542,6 +1652,7 @@
   }
 
   const API = {
+    PV,
     REACTIONS,
     escapeHtml,
     cleanText,

@@ -1,9 +1,10 @@
-const CACHE_NAME = "fm26-cache-v8";
+const CACHE_NAME = "fm26-cache-v10";
 
 const CORE_ASSETS = [
   "./",
   "./index.html",
   "./style.css",
+  "./menus.css",
   "./logger.js",
   "./data.js",
   "./audio.js",
@@ -11,7 +12,9 @@ const CORE_ASSETS = [
   "./planner.js",
   "./view3d.js",
   "./net2p.js",
+  "./rules.js",
   "./lobby-core.js",
+  "./menus.js",
   "./lobby-ui.js",
   "./engine.js",
   "./vendor/three.min.js",

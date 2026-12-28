@@ -21,11 +21,24 @@ Formas de abrir / compartir:
 | `planner.js` | `FMPlanner`: curva real de lluvia vs. pronóstico imperfecto por `strategyIQ`, Radar Meteorológico y Gráfica de Posiciones dinámica (22 / 24 / 26 autos). |
 | `view3d.js` | `FMView3D`: Vista 3D WebGL principal (Three.js r160 local), 24 circuitos extruidos, monoplazas con geometrías fusionadas (`mergeBufferGeos`), **librea bicolor 3D para My Team (`secondaryColor`)**, 26 cajones de salida, explosiones/humo 3D (`triggerExplosion`) y cámaras `orbit`, `p1`, `p2`, `leader`, `focusDriver`. |
 | `net2p.js` | `FMNet2P`: Red **WebRTC P2P** navegador a navegador (Mac ↔ Windows vía `vendor/peerjs.min.js` + STUN Google) con códigos `FM-XXXXX-XXXXX`, modos **Escuderías Rivales** y **Muro Cooperativo**. Los mensajes van cifrados con AES-GCM, con claves derivadas del código de sala; máximo dos jugadores. |
-| `engine.js` | Motor principal a 60 FPS: Modo Mattia Binotto, Campeonato Mundial, Carrera Única, **Modo My Team** (Escudería #12 local + Escudería #13 invitada = hasta 26 monoplazas), sincronización P2P a 15 Hz con extrapolación suave a 60 FPS en el invitado, instalación PWA (`beforeinstallprompt`) y exportador de logs JSON. |
+| `rules.js` | `FMRules`: reglas puras del Modo Carrera (precios, compras, premios, patrocinio, inspección FIA, fin de temporada, despido, reparto 2J, saneado y conversión de partidas viejas). Todo gasto pasa por aquí. |
+| `menus.js`, `menus.css` | `FMMenus`: vistas de inicio, carrera rápida, nueva carrera, gestión, informe y consejo. Solo dibuja; los clics salen por `data-m`. |
+| `lobby-core.js`, `lobby-ui.js` | Estado y pantallas de la sala 2J (protocolo PV=2). El anfitrión valida cada acción del invitado. |
+| `engine.js` | Motor principal a 60 FPS: Carrera rápida y Modo Carrera, **Modo My Team** (Escudería #12 local + Escudería #13 invitada = hasta 26 monoplazas), sincronización P2P a 15 Hz con extrapolación suave a 60 FPS en el invitado, instalación PWA (`beforeinstallprompt`) y exportador de logs JSON. |
 | `manifest.json`, `sw.js`, `icon.svg` | Instalación como **Desktop PWA** standalone en Windows y Mac con caché offline (excluyendo tráfico WebRTC/PeerJS). |
 | `Jugar_FM26_Windows.bat`, `Jugar_FM26_Mac.command` | Lanzadores nativos en 1 clic para Windows (Python o servidor HTTP PowerShell integrado + Edge/Chrome `--app`) y macOS. |
 
 ---
+
+## Modo Carrera (reglas de diseño)
+
+- **Capas:** Gestión, Bajo la mesa (requiere Gestión) y Extras. Preajustes: Casual, Manager y Mattia Binotto. Los extras también valen en carrera rápida; en carrera solo cambian entre temporadas.
+- **Guardado:** `fm26_career_1..3`. Las partidas `fm26_championship_v1` y `fm26_binotto_v1` se convierten una vez (`fm26_migrated_v2`) y no se borran. `fm26_myteam_v1` se sigue usando igual.
+- **Desarrollo:** +1.2 por nivel, máximo +9.6, precio `2.6 × 1.33^nivel × f(rendimiento)`, 1 proyecto por GP, entrega tras el GP siguiente (inmediata en pretemporada). El invierno conserva el 50 %.
+- **Empujar:** calienta la goma (`tireHeat`). Pasado el umbral se pierde agarre y sube el desgaste. La IA usa las mismas reglas.
+- **2J rivales:** cuentas separadas y visibles para ambos. No se puede repetir escudería.
+- **2J cooperativo:** un equipo, un auto por jugador (anfitrión el 1, invitado el 2). Presupuesto, premios, patrocinio y gastos van 50/50; cada uno mejora solo su auto (a 0.55 del precio). Fiabilidad, boxes y radar sirven a los dos y los paga quien compra.
+- **Despido:** solo en 1 jugador, tras 2 objetivos fallidos.
 
 ## Comandos de Verificación y QA
 
@@ -36,5 +49,7 @@ node --check ~/proyectos/formula-manager/planner.js && \
 node --check ~/proyectos/formula-manager/view3d.js && \
 node --check ~/proyectos/formula-manager/net2p.js && \
 node --check ~/proyectos/formula-manager/engine.js && \
+node --check ~/proyectos/formula-manager/rules.js && \
+node --check ~/proyectos/formula-manager/menus.js && \
 node --check ~/proyectos/formula-manager/sw.js
 ```

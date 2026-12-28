@@ -3396,3 +3396,6 @@ button:focus-visible,
   .lb-screen:not([hidden]), .lb-float, .lb-live.lb-flash, .lb-dots b, .lb-skel, .lb-toast { animation: none !important; transition: none !important; }
   .lb-react:hover { transform: none; }
 }
+
+/* Tyre temperature over the useful window */
+.tire-hot { color: #ff9f1c; font-weight: 800; }
