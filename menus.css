@@ -457,3 +457,17 @@
 .lb-rules:hover { border-color: var(--green); }
 .lb-rules b { flex-shrink: 0; }
 .lb-rules span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #d6deeb; }
+
+/* Specialized PU R&D, FIA Protests, and Blind Council Scrutineering */
+.mx-factory-tab, .mx-fia-tab { display: flex; flex-direction: column; gap: 14px; }
+#factory-body .mx-pu-spec-grid > .mx-card:first-child:nth-last-child(n + 4) { grid-row: auto; }
+.mx-pu-spec-grid .mx-card-h .trait-pill { margin-left: auto; flex-shrink: 0; }
+.mx-fia-row .mx-card-h .mx-chip { margin-left: auto; }
+.mx-tally.is-secret {
+  padding: 6px 10px; border-radius: 8px;
+  background: var(--panel-2); border: 1px dashed var(--border);
+  color: var(--muted);
+}
+.mx-tally.is-secret .is-rolling { color: var(--yellow); font-weight: 700; }
+.mx-scrutiny-bar { display: flex; justify-content: flex-start; margin: 4px 0; }
+.modal .mx-fia-tab { padding: 0; }

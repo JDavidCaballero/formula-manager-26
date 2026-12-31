@@ -663,11 +663,13 @@
     return !!(champ && champ.roundIdx >= champ.calendarIds.length - 1);
   }
   function pointsMult() {
-    return champ && isLastRound() && ruleOn("doubleFinale") ? 2 : 1;
+    let m = champ && isLastRound() && ruleOn("doubleFinale") ? 2 : 1;
+    if (ruleOn("sprintBonus")) m *= 1.35;
+    return m;
   }
   function pointsFor(c, idx, mult) {
     if (c.dnf) return 0;
-    return ((POINTS_SYSTEM[idx] || 0) + (idx < 10 && state.fastestLap.code === c.code ? 1 : 0)) * mult;
+    return Math.round(((POINTS_SYSTEM[idx] || 0) + (idx < 10 && state.fastestLap.code === c.code ? 1 : 0)) * mult);
   }
   function teamNameOf(saved) {
     const id = saved.selectedTeamId;
@@ -823,7 +825,11 @@
   function sendCareerSync(ack = null) {
     if (mpSession.role !== "host" || !lobbyConnected()) return;
     lastCareerSyncAt = Date.now();
-    FMNet2P.send({ type: "CAREER_SYNC", n: ++careerSeq, canBuy: !raceInProgress(), seasonEnd: !!seasonEnd, career: champ ? { ...champ, wx: null } : null, ack });
+    const rawCareer = champ ? { ...champ, wx: null } : null;
+    const safeCareer = rawCareer && typeof FMRules.redactForRival === "function"
+      ? FMRules.redactForRival(rawCareer, "guest")
+      : rawCareer;
+    FMNet2P.send({ type: "CAREER_SYNC", n: ++careerSeq, canBuy: !raceInProgress(), seasonEnd: !!seasonEnd, career: safeCareer, ack });
   }
 
   function onFacCmd(msg) {
@@ -835,7 +841,10 @@
       facAcks.set(msg.id, ack);
       if (facAcks.size > 60) facAcks.delete(facAcks.keys().next().value);
       try { sessionStorage.setItem("fm26_facacks", JSON.stringify([...facAcks.values()])); } catch (_) {}
-      if (ack.ok && !/^(vote-|sponsor-)/.test(msg.act)) lobbyToast(`Tu ${mpSession.mpMode === "coop" ? "compañero" : "rival"}: ${FMMenus.actText(champ, msg.act, "guest")}`, "info");
+      // In Rivals mode, teams are strictly secret — ONLY notify teammate purchases in Co-op!
+      if (ack.ok && mpSession.mpMode === "coop" && !/^(vote-|sponsor-)/.test(msg.act)) {
+        lobbyToast(`Tu compañero: ${FMMenus.actText(champ, msg.act, "guest")}`, "info");
+      }
     }
     sendCareerSync(ack);
   }
@@ -846,6 +855,9 @@
     netCareer = msg.career;
     netCanBuy = msg.canBuy;
     netSeasonEnd = msg.seasonEnd;
+    if (netCareer) {
+      try { localStorage.setItem("fm26_mp_guest_backup", JSON.stringify({ career: netCareer, savedAt: Date.now() })); } catch (_) {}
+    }
     if (msg.ack && pendingActs.delete(msg.ack.id)) notifyBuy(msg.ack, msg.ack.act);
     syncTeamsFromMode();
     updateBudgetHud();
@@ -877,10 +889,14 @@
 
   // ===== CAREER VIEWS (same component for host and guest) =====
   function careerModel() {
-    const career = viewCareer();
+    const raw = viewCareer();
+    const side = mySide();
+    const career = raw && typeof FMRules.redactForRival === "function"
+      ? FMRules.redactForRival(raw, side)
+      : raw;
     return {
       career,
-      who: mySide(),
+      who: side,
       canBuy: canBuyNow(),
       teams: TEAMS,
       pending: new Set([...pendingActs.values()].map((p) => p.act)),
@@ -988,8 +1004,8 @@
       isHost: !isGuest,
       offers: seasonEnd && !isGuest ? seasonEnd.offers : null,
       jobId: seasonEnd ? seasonEnd.jobId : null,
-      canEditExtras: !isGuest,
-      extras: seasonEnd && !isGuest ? seasonEnd.extras : c.extras,
+      canEditExtras: false,
+      extras: c.extras,
     });
     const btn = document.getElementById("btn-next-season");
     btn.disabled = isGuest || !!(seasonEnd && seasonEnd.offers && !seasonEnd.jobId);
@@ -1772,16 +1788,21 @@
     if (state && mpSession.role !== "guest") state.paused = liveStratPrevPaused;
   };
 
+  function setPlaySpeed(nextSpeed) {
+    speedMult = Number(nextSpeed);
+    if (speedMult > 0) lastPlaySpeed = speedMult;
+    document.querySelectorAll("#speed-controls button").forEach((b) => {
+      b.classList.toggle("active", Number(b.dataset.speed) === speedMult);
+    });
+  }
+
   document.querySelectorAll("#speed-controls button").forEach((btn) => {
     btn.onclick = () => {
       if (mpSession.role === "guest") {
         addRadio("2J ONLINE", "Velocidad y pausa sincronizadas con el Host.", "pit", true);
         return;
       }
-      document.querySelectorAll("#speed-controls button").forEach((b) => b.classList.remove("active"));
-      btn.classList.add("active");
-      speedMult = Number(btn.dataset.speed);
-      if (speedMult > 0) lastPlaySpeed = speedMult;
+      setPlaySpeed(btn.dataset.speed);
     };
   });
 
@@ -1928,8 +1949,11 @@
         const isRemoteHuman = isRemoteHumanCar({ teamId: team.id, driverIdx: dIdx });
         // Same source of upgrades for the host, the guest and the AI teams
         const eff = mgmtOn() ? FMRules.effective(champ, team.id, dIdx) : null;
+        const puBonus = mgmtOn() && typeof FMRules.circuitPuBonus === "function"
+          ? FMRules.circuitPuBonus(champ, team.id, cir)
+          : { perfDelta: 0, ersRegenMult: 1, ersAttackMult: 1, tireWearMult: 1, mechRiskMult: 1 };
         const src = eff || team;
-        const carPerf = equal ? 88 : src.carPerf;
+        const carPerf = equal ? 88 : Math.min(105, src.carPerf + (puBonus.perfDelta || 0));
         const reliability = equal ? 88 : (src.reliability ?? 85);
         const morale = eff ? eff.morale : 80;
         const puSet = mgmtOn() ? FMRules.puOf(champ, team.id, dIdx) : null;
@@ -1944,11 +1968,22 @@
         } else if (wp.startsWet) {
           tire = wp.startWeather >= WET_HEAVY ? "W" : "I";
         } else {
+          // Track-aware AI starting compound selection (high wear/hot tracks favor M & H long runs; cool/street favor S & M)
+          const hotAbrasive = (cir.wearFactor >= 1.05 || (cir.tempDry || 24) >= 27);
+          const coolStreet = (cir.wearFactor <= 0.88 && (cir.tempDry || 24) <= 23);
+          const isUnderdog = carPerf < 87;
           const r = Math.random();
-          tire = r < 0.42 ? "S" : r < 0.85 ? "M" : "H";
+          if (hotAbrasive) {
+            tire = r < (isUnderdog ? 0.16 : 0.26) ? "S" : r < (isUnderdog ? 0.62 : 0.76) ? "M" : "H";
+          } else if (coolStreet) {
+            tire = r < 0.56 ? "S" : r < 0.90 ? "M" : "H";
+          } else {
+            tire = r < (isUnderdog ? 0.25 : 0.38) ? "S" : r < (isUnderdog ? 0.68 : 0.80) ? "M" : "H";
+          }
         }
-        const softPit = Math.max(3, Math.round(cir.totalLaps * 0.38));
+        const softPit = Math.max(3, Math.round(cir.totalLaps * 0.36));
         const medPit = Math.max(4, Math.round(cir.totalLaps * 0.54));
+        const hardPit = Math.max(5, Math.min(cir.totalLaps - 3, Math.round(cir.totalLaps * 0.68)));
         cars.push({
           id: `${team.id}_${drv.code}`,
           teamId: team.id,
@@ -1959,7 +1994,10 @@
           reliability,
           pitSkill: equal ? 88 : src.pitSkill,
           strategyIQ: src.strategyIQ,
-          wearMult: eff ? eff.wearMult : 1,
+          wearMult: (eff ? eff.wearMult : 1) * (puBonus.tireWearMult || 1),
+          puErsRegen: puBonus.ersRegenMult || 1,
+          puErsAttack: puBonus.ersAttackMult || 1,
+          puMechRisk: puBonus.mechRiskMult || 1,
           managed: !!(eff && eff.managed), // only a managed team has morale effects
           riskAppetite: team.riskAppetite,
           driverIdx: dIdx,
@@ -2020,7 +2058,7 @@
           orderCooldown: 0,
           complainCooldown: 0,
           boldness: boldnessOf(team.id),
-          aiPitLap: Math.min((tire === "S" ? softPit : medPit) + Math.floor(Math.random() * 2), Math.max(2, Math.floor(70 / (TIRES[tire].wearBase * cir.wearFactor)))),
+          aiPitLap: Math.min(cir.totalLaps - 3, Math.min((tire === "S" ? softPit : tire === "H" ? hardPit : medPit) + Math.floor(Math.random() * 2), Math.max(3, Math.floor(74 / (TIRES[tire].wearBase * cir.wearFactor))))),
           lastAiDecisionLap: 0,
           ...newCarFields(),
           pu: puSet ? { h: [...puSet.h], s: [...puSet.h], mode: "std" } : null,
@@ -2909,8 +2947,7 @@
     return "Defender";
   }
 
-  const mapLabel = (m) => (m === "max" ? "Motor: Máximo" : m === "save" ? "Motor: Cuidar" : "Motor: Normal");
-  // Six part bars plus the engine-mode button, shown only when the car has a power unit
+  // Six part health bars (manual engine mode removed: engine deployment now follows driver Pace: Ahorrar / Neutro / Atacar)
   function puRowHtml(c) {
     const info = FMRules.PART_INFO;
     const cells = c.pu.h.map((v, i) => {
@@ -2918,7 +2955,7 @@
       const cls = r >= 60 ? "pu-ok" : r >= 35 ? "pu-mid" : "pu-low";
       return `<span class="pu-i ${cls}" id="pui-${c.id}-${i}" title="${info[i].name}: ${r}%"><i style="height:${r}%"></i><b>${info[i].short}</b></span>`;
     }).join("");
-    return `<div class="d-pu" id="pu-${c.id}">${cells}<button class="btn-tac btn-map" id="map-${c.id}" data-mode="${c.pu.mode}" title="Cuidar: pierde 0,4 s por vuelta y gasta 40% menos. Máximo: gana 0,3 s y gasta 50% más.">${mapLabel(c.pu.mode)}</button></div>`;
+    return `<div class="d-pu" id="pu-${c.id}">${cells}</div>`;
   }
   // ----- Chaos UI: card row, tricks sheet and aim alert (rules live in caos.js and PHASE 4) -----
   const CAOS_REASON = {
@@ -3122,11 +3159,11 @@
         ${c.pu ? puRowHtml(c) : ""}
         <div class="ctrl-pair">
           <div class="ctrl-col">
-          <span class="ctrl-label">RITMO</span>
+          <span class="ctrl-label">INSTRUCCIÓN PILOTO</span>
           <div class="seg-group" data-driver="${c.id}" data-kind="pace">
-            <button data-val="save" class="${c.paceMode === "save" ? "active save" : ""}" title="Ahorrar goma y potencia (Q)">Ahorrar</button>
-            <button data-val="normal" class="${c.paceMode === "normal" ? "active" : ""}" title="Ritmo normal (W)">Normal</button>
-            <button data-val="push" class="${c.paceMode === "push" ? "active push" : ""}" title="Empujar: más rápido, gasta goma (E)">Empujar</button>
+            <button data-val="save" class="${c.paceMode === "save" ? "active save" : ""}" title="Ahorrar (Q): cuida gomas, enfría temperatura y protege el motor">Ahorrar</button>
+            <button data-val="normal" class="${c.paceMode === "normal" ? "active" : ""}" title="Neutro (W): ritmo equilibrado y sostenible">Neutro</button>
+            <button data-val="push" class="${c.paceMode === "push" ? "active push" : ""}" title="Atacar (E): despliega motor al máximo y busca el límite (más rápido según habilidad del piloto; aumenta desgaste y leve riesgo de error si se abusa)">Atacar</button>
           </div>
           </div>
           <div class="ctrl-col">
@@ -3142,16 +3179,31 @@
           <span class="d-caos-lab">⚡ Caos</span>
           <div class="bar-track"><div class="bar-fill" id="caosbar-${c.id}" style="width:0%;background:#ffd166"></div></div>
           <span class="d-caos-val" id="caosval-${c.id}">0</span>
-          ${showTricks ? `<button class="btn-tac btn-caos" id="caos-${c.id}" title="Trucos: humo, blindaje, imán, radio, sabotaje y nube">Trucos</button>` : ""}
           <span class="d-caos-chips" id="caoschips-${c.id}"></span>
         </div>` : ""}
-        <div class="d-tactics" id="tac-${c.id}">
-          <button class="btn-tac btn-def" id="def-${c.id}" title="Defender: cierra la puerta una vuelta. Cuesta ritmo y goma, luego hay que esperar 2 vueltas.">Defender</button>
-          <button class="btn-hold" id="hold-${c.id}" title="No atacar a tu compañero (mantiene posición sin pelear ni perder tiempo)">No atacar</button>
-          <button class="btn-order" id="order-${c.id}" title="Orden de equipo: pedir que deje pasar a su compañero">Ceder</button>
-          ${showT34 ? `<button class="btn-t34" id="t34-${c.id}" title="Disparar cañón T-34 85mm al coche directamente adelante (&lt;1.25 s)">T-34</button>` : ""}
-          ${showOil ? `<button class="btn-tac btn-oil" id="oil-${c.id}" title="Suelta aceite: quien lo pise patina. Una vez por escudería. A veces la FIA multa.">Aceite</button>` : ""}
-          <button class="btn-tac btn-ret" id="ret-${c.id}" title="Retirar el auto: entra a boxes y abandona. Guarda las piezas que quedan.">Retirar</button>
+        <div class="tac-bar" id="tac-${c.id}">
+          <div class="tac-group" id="tacg-team-${c.id}">
+            <button type="button" class="tac-trigger" id="tact-team-${c.id}" aria-expanded="false">
+              <span id="tacl-team-${c.id}">🛡️ Maniobras y Equipo</span><i class="tac-caret">▾</i>
+            </button>
+            <div class="tac-menu d-tactics">
+              <button class="btn-tac btn-def" id="def-${c.id}" title="Defender (T/G): cierra la puerta una vuelta. Cuesta ritmo y goma, luego hay que esperar 2 vueltas.">🛡️ Defender</button>
+              <button class="btn-hold" id="hold-${c.id}" title="No atacar a tu compañero (mantiene posición sin pelear ni perder tiempo)">🤝 No atacar compañero</button>
+              <button class="btn-order" id="order-${c.id}" title="Orden de equipo: pedir que deje pasar a su compañero">⇄ Ceder posición</button>
+              <button class="btn-tac btn-ret" id="ret-${c.id}" title="Retirar el auto: entra a boxes y abandona. Guarda las piezas que quedan.">🏳️ Retirar auto</button>
+            </div>
+          </div>
+          ${(showT34 || showOil || showTricks) ? `
+          <div class="tac-group" id="tacg-ars-${c.id}">
+            <button type="button" class="tac-trigger" id="tact-ars-${c.id}" aria-expanded="false">
+              <span id="tacl-ars-${c.id}">🎯 Arsenal y Trucos</span><i class="tac-caret">▾</i>
+            </button>
+            <div class="tac-menu d-tactics">
+              ${showT34 ? `<button class="btn-t34" id="t34-${c.id}" title="Disparar cañón T-34 85mm al coche directamente adelante (&lt;1.25 s)">🪖 Cañón T-34</button>` : ""}
+              ${showOil ? `<button class="btn-tac btn-oil" id="oil-${c.id}" title="Suelta aceite: quien lo pise patina. Una vez por escudería. A veces la FIA multa.">🛢️ Soltar aceite</button>` : ""}
+              ${showTricks ? `<button class="btn-tac btn-caos" id="caos-${c.id}" title="Trucos: humo, blindaje, imán, radio, sabotaje y nube">🃏 Menú de trucos</button>` : ""}
+            </div>
+          </div>` : ""}
         </div>
         <div class="pit-row">
           <div class="tire-pick" data-driver="${c.id}">
@@ -3245,18 +3297,25 @@
         } else executeRetire(c, val);
       };
 
-      // Engine mode: Normal -> Máximo -> Cuidar
-      const mapBtn = document.getElementById(`map-${c.id}`);
-      if (mapBtn) {
-        mapBtn.onclick = () => {
-          if (!state || !c.pu || c.dnf || c.finished) return;
-          const next = c.pu.mode === "std" ? "max" : c.pu.mode === "max" ? "save" : "std";
-          logCmd(c, "engine", next, mpSession.role === "guest" ? "guest_local" : "local");
-          c.pu.mode = next;
-          state._ckptDirty = true;
-          if (mpSession.role === "guest") sendGuestPlayerCmd(c, "engine", next);
+      // Specialized dropdown toggles on each card
+      ["team", "ars"].forEach((kind) => {
+        const grp = document.getElementById(`tacg-${kind}-${c.id}`);
+        const trig = document.getElementById(`tact-${kind}-${c.id}`);
+        if (!grp || !trig) return;
+        trig.onclick = (ev) => {
+          ev.stopPropagation();
+          const willOpen = !grp.classList.contains("is-open");
+          document.querySelectorAll(".tac-group.is-open").forEach((g) => {
+            g.classList.remove("is-open");
+            const bt = g.querySelector(".tac-trigger");
+            if (bt) bt.setAttribute("aria-expanded", "false");
+          });
+          if (willOpen) {
+            grp.classList.add("is-open");
+            trig.setAttribute("aria-expanded", "true");
+          }
         };
-      }
+      });
 
       const oilBtn = document.getElementById(`oil-${c.id}`);
       if (oilBtn) {
@@ -3451,6 +3510,24 @@
         b.classList.toggle("sel-" + b.dataset.tire, c.nextTire === b.dataset.tire);
       });
 
+      // Update specialized dropdown summary pills
+      const teamTrig = document.getElementById(`tact-team-${c.id}`);
+      const teamLbl = document.getElementById(`tacl-team-${c.id}`);
+      if (teamTrig && teamLbl) {
+        const activeTeamTag = c.defendLeft > 0 ? "🛡️ Defendiendo" : c.lettingPassTimer > 0 ? "⇄ Cediendo" : c.holdPosition ? "🤝 Sin atacar" : c.retireQ ? "🏳️ Retirada" : "🛡️ Maniobras";
+        if (teamLbl.textContent !== activeTeamTag) teamLbl.textContent = activeTeamTag;
+        teamTrig.classList.toggle("has-active", c.defendLeft > 0 || c.lettingPassTimer > 0 || c.holdPosition || !!c.retireQ);
+      }
+      const arsTrig = document.getElementById(`tact-ars-${c.id}`);
+      const arsLbl = document.getElementById(`tacl-ars-${c.id}`);
+      if (arsTrig && arsLbl) {
+        const t34Ready = t34Btn && !t34Btn.disabled;
+        const oilReady = oilBtn && !oilBtn.disabled;
+        const arsTxt = t34Ready ? "🪖 ¡T-34 a tiro!" : oilReady ? "🛢️ Aceite listo" : "🎯 Arsenal";
+        if (arsLbl.textContent !== arsTxt) arsLbl.textContent = arsTxt;
+        arsTrig.classList.toggle("has-armed", !!(t34Ready || oilReady));
+      }
+
       // Power unit bars: redraw only the cells whose rounded value changed
       const puWrap = document.getElementById(`pu-${c.id}`);
       if (puWrap && c.pu) {
@@ -3463,11 +3540,6 @@
           cell.className = `pu-i ${r >= 60 ? "pu-ok" : r >= 35 ? "pu-mid" : "pu-low"}`;
           cell.querySelector("i").style.height = `${r}%`;
         });
-        const mapBtn = document.getElementById(`map-${c.id}`);
-        if (mapBtn && mapBtn.dataset.mode !== c.pu.mode) {
-          mapBtn.dataset.mode = c.pu.mode;
-          mapBtn.textContent = mapLabel(c.pu.mode);
-        }
       }
       const retBtn = document.getElementById(`ret-${c.id}`);
       if (retBtn) {
@@ -3630,6 +3702,7 @@
       state.safetyCar = true;
       state.scUsed = true;
       state.scUnlapped = false;
+      state._scAuto1xDone = false;
       state.scTotalDuration = cir.baseLapSec * (1.75 + Math.random() * 0.30);
       state.scTimer = state.scTotalDuration;
       logEvent("SAFETY_CAR_DEPLOYED", causeCar.code, { cause: causeCar.code, reason: causeCar.dnfReason, durationSec: Math.round(state.scTimer) });
@@ -3637,6 +3710,7 @@
     } else if (!state.vscUsed) {
       state.vsc = true;
       state.vscUsed = true;
+      state._scAuto1xDone = false;
       state.scTimer = 38 + Math.random() * 14;
       logEvent("VSC_DEPLOYED", causeCar.code, { cause: causeCar.code, reason: causeCar.dnfReason, durationSec: Math.round(state.scTimer) });
       addRadio("VSC", `Virtual Safety Car (~${Math.round(state.scTimer)}s) para retirar el auto de ${causeCar.name}.`, "warn");
@@ -3692,28 +3766,39 @@
     updateDriverCards();
   }
 
-  // ===== PACE MODEL (same rules for players and AI) =====
-  // Pushing heats the tyres. Up to HEAT_SOFT it is pure gain; above it the bonus fades away,
-  // wear and crash risk climb, and the tyres need several calm laps to recover.
+  // ===== PACE & TIRE THERMAL MODEL (same rules for players and AI) =====
+  // Attacking ("push") deploys full engine power + driver attack: gain scales with driver skill!
+  // Tire heating rate is realistic (~15°C/lap), wet tires overheat fast on dry asphalt, and rain cools tires!
   const HEAT_START = 35;
-  const HEAT_SOFT = 70;
-  const HEAT_PER_LAP = { push: 34, normal: -13, save: -32 };
-  const HEAT_FLOOR = { push: 0, normal: 30, save: 12 };
-  const HEAT_TIRE = { S: 1.12, M: 1.0, H: 0.88, I: 0.9, W: 0.85 };
-  const PACE_WEAR = { push: 1.38, normal: 1.0, save: 0.66 };
+  const HEAT_SOFT = 72;
+  const HEAT_PER_LAP = { push: 15, normal: -11, save: -24 };
+  const HEAT_FLOOR = { push: 0, normal: 32, save: 16 };
+  const HEAT_TIRE = { S: 1.15, M: 1.0, H: 0.84, I: 0.9, W: 0.85 };
+  const PACE_WEAR = { push: 1.32, normal: 1.0, save: 0.68 };
 
   function heatOver(c) {
-    return Math.max(0, Math.min(1, ((c.tireHeat ?? HEAT_START) - HEAT_SOFT) / 30));
+    return Math.max(0, Math.min(1, ((c.tireHeat ?? HEAT_START) - HEAT_SOFT) / 28));
+  }
+
+  function driverAttackSkill(c) {
+    const raw = (c.paceStat || 85) * 0.5 + (c.racecraft || 85) * 0.3 + (c.experience || 75) * 0.2;
+    return Math.max(0.25, Math.min(1.18, (raw - 74) / 22));
   }
 
   function paceSpeedMult(c, isAggressive) {
     const over = heatOver(c);
-    const base = c.paceMode === "push" ? 1 + (isAggressive ? 0.021 : 0.018) * (1 - over * 0.7) : c.paceMode === "save" ? 0.987 : 1;
-    return base - over * 0.003;
+    const cold = Math.max(0, (28 - (c.tireHeat ?? HEAT_START)) / 18); // cold tires out of pits without blankets
+    if (c.paceMode === "push") {
+      const skillGain = 0.0135 + 0.0085 * driverAttackSkill(c) + (isAggressive ? 0.0025 : 0);
+      return 1 + skillGain * (1 - over * 0.68) - over * 0.0035 - cold * 0.008;
+    }
+    if (c.paceMode === "save") {
+      return 0.988 - over * 0.002 - cold * 0.006;
+    }
+    return 1 - over * 0.003 - cold * 0.007;
   }
 
-  // Power unit wear per step: six parts lose health with pace, engine mode, ERS attack and safety car.
-  // Wear per lap of one power-unit part (cached per race).
+  // Power unit wear per step: engine load follows paceMode directly (Atacar = full power, Ahorrar = engine conservation)
   function puRate(i) {
     if (!state._puRates) state._puRates = {};
     if (!(i in state._puRates)) state._puRates[i] = FMRules.puWearRate(i, currentCircuit.id, champ.seasonLen);
@@ -3721,14 +3806,14 @@
   }
   function stepPuWear(c, deltaProg, neutral) {
     if (!c.pu || !champ) return;
+    c.pu.mode = c.paceMode === "push" ? "max" : c.paceMode === "save" ? "save" : "std";
     const cir = currentCircuit;
-    const mode = RK.PU_MODE[c.pu.mode] || RK.PU_MODE.std;
-    const pace = neutral ? RK.PU_SC : (RK.PU_PACE[c.paceMode] || 1);
+    const paceLoad = neutral ? RK.PU_SC : (c.paceMode === "push" ? 1.34 : c.paceMode === "save" ? 0.64 : 1.0);
     const human = c.isPlayer || c.isRemoteHuman;
     for (let i = 0; i < 6; i++) {
       const before = c.pu.h[i];
       const attack = (i === 2 || i === 3) && c.ersMode === "attack" ? RK.PU_ATTACK : 1;
-      const rate = (puRate(i) / cir.totalLaps) * pace * mode.wear * attack;
+      const rate = (puRate(i) / cir.totalLaps) * paceLoad * attack;
       const now = Math.max(1, before - rate * deltaProg);
       c.pu.h[i] = now;
       if (!human) continue;
@@ -3740,13 +3825,25 @@
       }
     }
   }
-  function stepTireHeat(c, deltaProg, neutralized, isAggressive) {
+  function stepTireHeat(c, deltaProg, neutralized, isAggressive, wx = 0) {
     const h = c.tireHeat ?? HEAT_START;
+    const isWetTire = c.tire === "I" || c.tire === "W";
+    // Wet tires on dry track (<0.18 rain) blister and overheat very fast; rain cools all tires proportionally!
+    if (!neutralized && isWetTire && wx < 0.18) {
+      const dryBlisterRate = c.tire === "W" ? 38 : 28;
+      c.tireHeat = Math.min(100, Math.max(h, h + dryBlisterRate * deltaProg));
+      return;
+    }
     const mode = neutralized || c.easeLeft > 0 ? "save" : c.paceMode;
+    const cirHotMod = !isWetTire && c.tire === "S" && ((currentCircuit.tempDry || 24) >= 27 || currentCircuit.wearFactor >= 1.05) ? 1.22 : 1.0;
     let rate = HEAT_PER_LAP[mode] ?? 0;
-    if (rate > 0) rate *= (HEAT_TIRE[c.tire] ?? 1) * (isAggressive ? 1.15 : 1);
-    else if (h <= HEAT_FLOOR[mode]) return;
-    c.tireHeat = Math.max(HEAT_FLOOR[mode], Math.min(100, h + rate * deltaProg));
+    if (rate > 0) rate *= (HEAT_TIRE[c.tire] ?? 1) * cirHotMod * (isAggressive ? 1.12 : 1);
+    if (wx >= 0.18) {
+      rate -= 20 * wx; // rainwater actively cools the tread
+    }
+    const floor = Math.max(14, (HEAT_FLOOR[mode] ?? 28) - Math.round(wx * 14));
+    if (rate <= 0 && h <= floor) return;
+    c.tireHeat = Math.max(floor, Math.min(100, h + rate * deltaProg));
   }
 
   // AI: pushes in bursts to attack, to defend and at the end, and lets the tyres cool in between
@@ -3954,16 +4051,18 @@
     } else if (!risk) {
       c.easeLeft = RK.LIM_EASE;
     } else if (Math.random() < RK.LIM_RISK) {
-      c.fiaTimePenalty += RK.LIM_PEN;
+      const limSec = ruleOn("strictLimits") ? RK.LIM_PEN * 2 : RK.LIM_PEN;
+      c.fiaTimePenalty = (c.fiaTimePenalty || 0) + limSec;
       bad = true;
     }
     state._ckptDirty = true;
-    logEvent("INCIDENT", c.code, { kind, risk: !!risk, bad });
+    logEvent("INCIDENT", c.code, { kind, risk: !!risk, bad, totalFiaPen: c.fiaTimePenalty || 0 });
     if (!risk) {
       if (human) carRadio(c, "RADIO " + c.code, `"Copiado, aflojo una vuelta."`);
     } else if (bad) {
+      const limSec = ruleOn("strictLimits") ? RK.LIM_PEN * 2 : RK.LIM_PEN;
       if (kind === "engine") addRadio("MOTOR " + c.code, `¡${c.name} pierde potencia!`, "warn");
-      else addRadio("FIA", `+${RK.LIM_PEN} s a ${c.name} por límites de pista.`, "warn");
+      else addRadio("FIA", `+${limSec} s a ${c.name} por límites de pista (acumulado: +${c.fiaTimePenalty} s).`, "warn");
     } else if (human) {
       carRadio(c, "RADIO " + c.code, `"Todo en orden, seguimos."`);
     }
@@ -4070,22 +4169,24 @@
       return;
     }
   }
-  // One roll per lap for a clean car: engine trouble, or track limits when pushing
+  // One roll per lap for a clean car: engine trouble, or repeatable track-limits warnings/penalties when attacking
   function rollIncident(c, gapAhead, gapBehind) {
+    if ((c.limCd || 0) > 0) c.limCd--;
     const r = Math.random();
     let kind = null;
     const engP = RK.ENG_P * (c.pu ? Math.min(4, Math.max(0.6, FMRules.puRisk(c.pu.h))) : 1);
+    const limChance = RK.LIM_P * (ruleOn("strictLimits") ? 1.35 : 1);
     if (r < engP && !c.evEng) kind = "engine";
-    else if (r < engP + RK.LIM_P && (c.pushT || 0) > 0.35 * currentCircuit.baseLapSec && !c.evLim) kind = "limits";
+    else if (r < engP + limChance && (c.pushT || 0) > 0.35 * currentCircuit.baseLapSec && (c.limCd || 0) <= 0) kind = "limits";
     c.pushT = 0;
     if (!kind) return;
     if (kind === "engine") c.evEng = true;
-    else c.evLim = true;
+    else c.limCd = 2; // 2-lap cooldown so multiple track-limits penalties can accumulate over a race!
     if (humanSide(c)) {
       const extra = kind === "engine" && c.pu ? { part: FMRules.puWorst(c.pu.h), n: c.pu.h[FMRules.puWorst(c.pu.h)] } : {};
       if (!openDecision(c, { kind, ...extra })) {
         if (kind === "engine") c.evEng = false;
-        else c.evLim = false;
+        else c.limCd = 0;
       }
       return;
     }
@@ -4514,7 +4615,14 @@
       saveRaceCheckpoint();
     }
 
-    // Neutralization timers (NO ghost SC/VSC — all neutralizations are now triggered by real driver crashes or mechanical DNFs!)
+    // Neutralization timers + Auto-return to 1x speed 5s before SC/VSC restart!
+    if ((state.vsc || state.safetyCar) && !state._scAuto1xDone && state.scTimer > 0 && state.scTimer <= 5.0) {
+      state._scAuto1xDone = true;
+      if (mpSession.role !== "guest" && speedMult > 1) {
+        setPlaySpeed(1);
+        addRadio("🟢 RELANZAMIENTO", "Quedan 5s de neutralización: velocidad ajustada a 1x para la resalida.", "pit");
+      }
+    }
     if (state.vsc) {
       state.scTimer -= simDt;
       if (state.scTimer <= 0) {
@@ -4617,7 +4725,8 @@
             c.tire = c.nextTire;
             c.usedCompounds.add(c.tire);
             c.tireLife = 100;
-            c.tireHeat = HEAT_START;
+            c.tireHeat = ruleOn("coldTires") ? 20 : HEAT_START;
+            c.stintLaps = 0;
             c.punctured = false;
             c.warnedTire = false;
             c.pitCount++;
@@ -4675,74 +4784,81 @@
         const isHeavyWet = state.weather >= WET_HEAVY;
         const lapsRem = cir.totalLaps - c.lap;
 
-        // Evaluate pit call once per lap (only once past lap 1 start, after 55% of lap)
+        // Evaluate pit call once per lap (NEVER pit blindly in last 2 laps just because tire icon turned red!)
+        const lapsToFlag = Math.max(0, cir.totalLaps - c.progress);
         const weatherMismatch = (isWetTrack && c.tire !== "I" && c.tire !== "W") || (!isWetTrack && (c.tire === "I" || c.tire === "W"));
         const canEvalLap = c.progress > 0.55 && (weatherMismatch || c.lap >= 3);
-        const allowLastLapPit = weatherMismatch || c.punctured;
-        if (!c.pitQueued && canEvalLap && (lapsRem >= 2 || (lapsRem >= 1 && (allowLastLapPit || c.tireLife < 30))) && c.lap > c.lastAiDecisionLap && (((c.progress % 1) + 1) % 1) > 0.55) {
+        const emergencyLatePit = (c.punctured && lapsToFlag > 1.15) || (weatherMismatch && lapsToFlag >= 2.05) || (c.tireLife < 5 && lapsToFlag >= 2.05);
+        if (!c.pitQueued && canEvalLap && (lapsToFlag >= 2.35 || emergencyLatePit) && c.lap > c.lastAiDecisionLap && (((c.progress % 1) + 1) % 1) > 0.55) {
           c.lastAiDecisionLap = c.lap;
           const pitCostSec = state.safetyCar ? cir.pitNetLossEst * 0.54 : state.vsc ? cir.pitNetLossEst * 0.64 : cir.pitNetLossEst;
 
-          const lapsToFlag = Math.max(0, cir.totalLaps - c.progress);
           let idealTire = isWetTrack ? (isHeavyWet ? "W" : "I") : dryTireFor(c, lapsToFlag);
-          if (!isWetTrack && idealTire !== "S" && Math.random() < ((100 - c.strategyIQ) / 100) * c.riskAppetite * 0.6 * (c.boldness || 1)) idealTire = idealTire === "H" ? "M" : "S";
-          // Would the current tire burst before the next chance to stop (or the flag)?
-          const wornOut = !isWetTrack && c.tireLife - tireWearPerLap(c, c.tire) * Math.min(1.5, lapsToFlag) < 9;
+          if (!isWetTrack && idealTire !== "S" && lapsToFlag <= 6.5 && Math.random() < ((100 - c.strategyIQ) / 100) * c.riskAppetite * 0.55 * (c.boldness || 1)) {
+            idealTire = idealTire === "H" ? "M" : "S";
+          }
+          // Projected end-of-race tire life if staying out to the checkered flag
+          const projEndLife = c.tireLife - tireWearPerLap(c, c.tire) * lapsToFlag;
+          const burstRiskSoon = !isWetTrack && projEndLife < 5 && lapsToFlag >= 2.35;
           const curT = TIRES[c.tire];
           const newT = TIRES[idealTire];
           const wBlend = state.weather >= WET_LIGHT ? Math.min(1, (state.weather - 0.2) / 0.45) : 0;
-          // Evaluate gain over realistic stint horizon including projected tire degradation
-          const horizonLaps = weatherMismatch ? lapsRem : Math.min(lapsRem, 7);
-          const avgCurWearLoss = Math.min(35, curT.wearBase * cir.wearFactor * horizonLaps * 0.5);
+          // Evaluate true net time gain over remaining laps (capped at 8-lap horizon)
+          const horizonLaps = weatherMismatch ? lapsToFlag : Math.min(lapsToFlag, 8);
+          const avgCurWearLoss = Math.min(45, curT.wearBase * cir.wearFactor * horizonLaps * 0.5);
           const avgNewWearLoss = Math.min(35, newT.wearBase * cir.wearFactor * horizonLaps * 0.5);
-          const projCurLife = Math.max(5, c.tireLife - avgCurWearLoss);
-          const projNewLife = Math.max(5, 100 - avgNewWearLoss);
-          const curWearPen = projCurLife < 25 ? ((25 - projCurLife) / 25) * 0.085 : ((100 - projCurLife) / 100) * 0.022;
-          const newWearPen = projNewLife < 25 ? ((25 - projNewLife) / 25) * 0.085 : ((100 - projNewLife) / 100) * 0.022;
+          const projCurLife = Math.max(3, c.tireLife - avgCurWearLoss);
+          const projNewLife = Math.max(15, 100 - avgNewWearLoss);
+          const curWearPen = projCurLife < 24 ? ((24 - projCurLife) / 24) * 0.082 : ((100 - projCurLife) / 100) * 0.024;
+          const newWearPen = projNewLife < 24 ? ((24 - projNewLife) / 24) * 0.082 : ((100 - projNewLife) / 100) * 0.024;
           const curGripNow = (curT.grip * (1 - wBlend) + curT.wetGrip * wBlend) - curWearPen;
           const newGripNow = (newT.grip * (1 - wBlend) + newT.wetGrip * wBlend) - newWearPen;
-          const estGainTotalSec = (newGripNow - curGripNow) * cir.baseLapSec * horizonLaps;
+          const estGainTotalSec = (newGripNow - curGripNow) * cir.baseLapSec * horizonLaps + (c.punctured ? 38 * horizonLaps : 0);
 
-          const iqNoiseRange = ((100 - c.strategyIQ) / 100) * 22;
+          const iqNoiseRange = ((100 - c.strategyIQ) / 100) * 16;
           const perceivedGain = estGainTotalSec + (Math.random() - 0.5) * 2 * iqNoiseRange;
 
+          const needsMandatoryDryStop = !isWetTrack && !state.hadRain && c.usedCompounds.size < 2;
           const isTwoStopDry = ruleOn("twoStopsDry") && !isWetTrack;
           const targetLap1 = Math.max(3, Math.round(cir.totalLaps * 0.35));
-          const targetLap2 = Math.max(targetLap1 + 2, Math.round(cir.totalLaps * 0.70));
-          const twoStopDue = isTwoStopDry && ((c.pitCount === 0 && c.lap >= targetLap1) || (c.pitCount === 1 && c.lap >= targetLap2 && lapsRem >= 2));
-          const mustPit = (c.pitCount === 0 && c.lap >= c.aiPitLap) || c.tireLife < 22 || twoStopDue;
-          const scOpportunity = (state.safetyCar || state.vsc) && (c.pitCount === 0 || (isTwoStopDry && c.pitCount < 2)) && c.lap >= 3;
+          const targetLap2 = Math.max(targetLap1 + 2, Math.round(cir.totalLaps * 0.68));
+          const twoStopDue = isTwoStopDry && ((c.pitCount === 0 && c.lap >= targetLap1) || (c.pitCount === 1 && c.lap >= targetLap2 && lapsToFlag >= 2.5));
+          const mustFulfillRule = (needsMandatoryDryStop && (c.lap >= c.aiPitLap || lapsRem <= 3)) || twoStopDue;
+          const scOpportunity = (state.safetyCar || state.vsc) && lapsToFlag >= 3.2 && c.lap >= 3 && (needsMandatoryDryStop || twoStopDue || (c.tireLife < 52 && estGainTotalSec > pitCostSec * 0.72));
 
           let shouldPit = false;
           let callReason = "optimal";
 
-          if (perceivedGain > pitCostSec + 1.5) {
+          if (c.punctured && lapsToFlag > 1.15) {
+            shouldPit = true;
+            callReason = "puncture_emergency";
+          } else if (perceivedGain > pitCostSec + 1.8) {
             shouldPit = true;
             callReason = estGainTotalSec > pitCostSec ? "optimal" : "blunder_early_pit";
-          } else if (wornOut) {
+          } else if (mustFulfillRule && lapsToFlag >= 2.1) {
             shouldPit = true;
-            callReason = "tire_wont_last";
-          } else if (mustPit && lapsRem >= 2) {
-            shouldPit = true;
-            callReason = "scheduled_stop";
+            callReason = "mandatory_compound_stop";
           } else if (scOpportunity) {
             shouldPit = true;
             callReason = "safety_car_stop";
-          } else if (Math.random() < c.riskAppetite * 0.14 * (c.boldness || 1) && c.lap >= 4 && lapsRem >= 2 && c.pitCount < 2) {
+          } else if (burstRiskSoon && (lapsToFlag >= 3.4 || Math.random() > c.riskAppetite * 0.65)) {
+            // Smart gamble: bold teams with <= 3 laps left will often nurse worn tires to the flag instead of losing 22s!
+            shouldPit = true;
+            callReason = "tire_wont_last";
+          } else if (Math.random() < c.riskAppetite * 0.10 * (c.boldness || 1) && c.lap >= 4 && lapsToFlag >= 4.2 && c.pitCount < 2 && c.tireLife < 58) {
             shouldPit = true;
             callReason = "team_gamble";
-            // Fair forecast check (no peeking at hidden wp.actual / wp.willRain)
             const nextLapForecast = (wp.forecast && wp.forecast[Math.min(cir.totalLaps, c.lap + 1)]) || 0;
             if (!isWetTrack && nextLapForecast >= WET_LIGHT) idealTire = "I";
           }
 
-          if (shouldPit && c.sabLeft > 0 && c.sabKnow && !c.punctured && c.tireLife > 25 && !weatherMismatch && !wornOut) {
+          if (shouldPit && c.sabLeft > 0 && c.sabKnow && !c.punctured && c.tireLife > 20 && !weatherMismatch && !mustFulfillRule) {
             shouldPit = false;
             logEvent("AI_STRATEGY_CALL", c.code, { team: c.teamName, decision: "WAIT_SABOTAGE", lapsRem, tire: c.tire, tireLife: Math.round(c.tireLife) });
           }
-          if (shouldPit && !c.punctured && !(mustPit && lapsRem <= 2) && Math.random() < ((100 - c.strategyIQ) / 100) * (wornOut ? 0.5 : 1) * 0.22) {
+          if (shouldPit && !c.punctured && !mustFulfillRule && Math.random() < ((100 - c.strategyIQ) / 100) * 0.20) {
             shouldPit = false;
-            logEvent("AI_STRATEGY_CALL", c.code, { team: c.teamName, decision: "STAY_OUT_BLUNDER", lapsRem, tire: c.tire, tireLife: Math.round(c.tireLife), estGainSec: Number(estGainTotalSec.toFixed(1)), pitCostSec: Number(pitCostSec.toFixed(1)) });
+            logEvent("AI_STRATEGY_CALL", c.code, { team: c.teamName, decision: "STAY_OUT_GAMBLE", lapsRem, tire: c.tire, tireLife: Math.round(c.tireLife), estGainSec: Number(estGainTotalSec.toFixed(1)), pitCostSec: Number(pitCostSec.toFixed(1)) });
           } else if (shouldPit) {
             c.pitQueued = true;
             c.nextTire = idealTire;
@@ -4778,31 +4894,60 @@
       const trackEvoMult = 0.980 + (state.trackRubber / 100) * 0.036;
       grip *= trackEvoMult;
 
-      if (c.tireLife < 25) grip -= ((25 - c.tireLife) / 25) * 0.085;
-      else grip -= ((100 - c.tireLife) / 100) * 0.022;
+      // Compound-specific degradation & circuit thermal suitability (Soft peaks fast then grains on hot/abrasive tracks; Hard holds flat pace on long runs!)
+      const hotTrack = ((cir.tempDry || 24) >= 27 || cir.wearFactor >= 1.05);
+      const coolTrack = ((cir.tempDry || 24) <= 22 && cir.wearFactor <= 0.90);
+      if (wx < 0.25) {
+        if (c.tire === "S") {
+          if (c.tireLife > 84) grip += 0.004; // fresh Soft qualifying/launch bite
+          if (hotTrack) grip -= 0.0045;       // thermal graining on hot/abrasive circuits
+          else if (coolTrack) grip += 0.003;  // Soft thrives on cool/street asphalt
+        } else if (c.tire === "M") {
+          if (hotTrack) grip += 0.002;
+        } else if (c.tire === "H") {
+          if (c.tireLife > 91 && !hotTrack) grip -= 0.0045; // Hard needs ~1.2 laps to reach window on cool tracks
+          else if (hotTrack) grip += 0.0055;                // Hard shines on hot/high-energy circuits!
+          else grip += 0.002;
+        }
+      }
+
+      if (c.tireLife < 24) {
+        grip -= ((24 - c.tireLife) / 24) * 0.082;
+      } else if (c.tire === "S") {
+        // Soft loses pace noticeably past 55% life, opening undercut/overcut windows for Medium & Hard!
+        const softDrop = c.tireLife < 55 ? 0.011 + ((55 - c.tireLife) / 31) * 0.022 : ((100 - c.tireLife) / 45) * 0.011;
+        grip -= softDrop;
+      } else if (c.tire === "H") {
+        // Hard holds remarkably flat pace throughout a long stint
+        grip -= ((100 - c.tireLife) / 100) * 0.012;
+      } else {
+        grip -= ((100 - c.tireLife) / 100) * 0.020;
+      }
 
       const overheat = heatOver(c);
       const paceMult = paceSpeedMult(c, isAggressive);
       const traitWearMult = (isTireWhisperer ? 0.84 : 1.0) * (isAggressive ? 1.14 : 1.0);
-      // Wet tires overheat & shred fast on dry asphalt; SC/VSC significantly reduces tire wear
-      const dryWetWearMult = wx < 0.20 ? (c.tire === "W" ? 2.8 : c.tire === "I" ? 2.1 : 1.0) : 1.0;
+      // Wet tires overheat & shred fast on dry asphalt; Soft grains faster on hot tracks, Hard resists heat
+      const dryWetWearMult = wx < 0.20
+        ? (c.tire === "W" ? 3.1 : c.tire === "I" ? 2.3 : (hotTrack && c.tire === "S" ? 1.14 : hotTrack && c.tire === "H" ? 0.90 : 1.0))
+        : 1.0;
       const scWearMult = (state.safetyCar || state.vsc) ? 0.35 : 1.0;
-      const wearMult = (PACE_WEAR[c.paceMode] ?? 1) * (1 + overheat * 0.5) * traitWearMult * dryWetWearMult * scWearMult * (c.wearMult || 1) * (c.defendLeft > 0 ? RK.DEFEND_WEAR : 1) * (c.magLeft > 0 ? CH.MAG_WEAR : 1);
+      const wearMult = (PACE_WEAR[c.paceMode] ?? 1) * (1 + overheat * 0.45) * traitWearMult * dryWetWearMult * scWearMult * (c.wearMult || 1) * (c.defendLeft > 0 ? RK.DEFEND_WEAR : 1) * (c.magLeft > 0 ? CH.MAG_WEAR : 1);
 
       if (c.paceMode === "push" && !state.safetyCar && !state.vsc) c.pushT = (c.pushT || 0) + simDt;
 
       const cornerFactor = cornerSpeedFactor(lapFrac);
-      // ERS: battery cap and regen follow the battery and electronics parts
+      // ERS: battery cap, regen and attack power scale with MGU-K and Battery R&D levels
       const ersPu = c.pu ? c.pu.h : null;
       const ersCapNow = FMRace.ersCap(ersPu);
-      const ersRegenNow = FMRace.ersRegen(ersPu);
+      const ersRegenNow = FMRace.ersRegen(ersPu) * (c.puErsRegen || 1);
       const ersBefore = c.ers;
       let ersMult = 1.0;
       if (state.safetyCar || state.vsc) {
         c.ers = Math.min(ersCapNow, c.ers + simDt * 0.35);
       } else if (c.ersMode === "attack" && c.ers > 2) {
-        ersMult = 1.016;
-        c.ers = Math.max(0, c.ers - simDt * 1.45);
+        ersMult = 1 + 0.016 * (c.puErsAttack || 1);
+        c.ers = Math.max(0, c.ers - simDt * (1.45 / Math.sqrt(c.puErsAttack || 1)));
       } else if (c.ersMode === "harvest") {
         ersMult = 0.992;
         c.ers = Math.min(ersCapNow, c.ers + simDt * 1.1 * ersRegenNow);
@@ -4825,8 +4970,7 @@
       const drsMult = c.drsActive ? (1 + 0.03 * cir.overtakeEase) : 1.0;
 
       const effPace = c.paceStat + (c.managed ? ((c.morale - 70) / 30) * 2.0 : 0);
-      // Power unit: worn parts cost pace, and the engine mode scales speed, wear and risk
-      const puMode = c.pu ? RK.PU_MODE[c.pu.mode] || RK.PU_MODE.std : RK.PU_MODE.std;
+      // Power unit: worn parts cost pace; full deployment is integrated directly into driver Pace (Atacar / Neutro / Ahorrar)
       const perfNow = c.carPerf - (c.pu ? FMRules.puLoss(c.pu.h) : 0);
       const skillFactor = 0.96 + ((perfNow * 0.65 + effPace * 0.35) - 80) * 0.0024;
       // Under VSC everyone holds 65% delta (gaps stay frozen).
@@ -4866,38 +5010,42 @@
         }
       }
 
-      // 1. REAL INCREMENTAL CRASH RISK (depends on driver experience, circuit SC danger, weather, tire wear & push)
+      // 1. REAL INCREMENTAL CRASH RISK (depends on driver skill/experience, sustained Atacar fatigue, weather & tire wear)
       if (!state.safetyCar && !state.vsc && c.lap >= 1 && c.progress > 0.08 && c.lap < cir.totalLaps) {
-        const expRisk = Math.pow((106 - c.experience) / 55, 1.5); // rookies (~1.0) vs veterans like ALO/HAM/VER (~0.06..0.12)
+        const skillScore = (c.experience || 75) * 0.55 + (c.racecraft || 80) * 0.45;
+        const expRisk = Math.max(0.14, Math.pow((107 - skillScore) / 52, 1.45));
         const onSlicksInRain = state.weather >= WET_LIGHT && c.tire !== "I" && c.tire !== "W";
-        const weatherRisk = onSlicksInRain ? 3.8 : (state.weather >= WET_LIGHT ? 1.85 : 1.0);
+        const weatherRisk = onSlicksInRain ? 3.8 : (state.weather >= WET_LIGHT ? 1.80 : 1.0);
         const wearRisk = c.tireLife < 25 ? (1 + ((25 - c.tireLife) / 25) * 1.4) : 1.0;
-        const pushRisk = (c.paceMode === "push" ? 1.45 : (c.paceMode === "save" ? 0.65 : 1.0)) * (1 + overheat * 1.2);
-        const traitRisk = isAggressive ? 1.25 : 1.0;
-        // Calibrated so Interlagos (86%) / Monaco (70%) see ~1-2 real crashes per race, Monza (31%) rare
-        const crashRatePerSec = 0.000048 * cir.scChance * expRisk * weatherRisk * wearRisk * pushRisk * traitRisk * (inCloud ? CH.CLOUD_CRASH : 1);
+        const sustainedAttack = c.paceMode === "push" ? (1 + Math.min(2.1, Math.max(0, (c.attackLoad || 0) - 1.5) * 0.34)) : 1.0;
+        const pushRisk = (c.paceMode === "push" ? 1.38 * sustainedAttack : (c.paceMode === "save" ? 0.62 : 1.0)) * (1 + overheat * 1.05);
+        const traitRisk = isAggressive ? 1.22 : 1.0;
+        const crashRatePerSec = 0.000046 * cir.scChance * expRisk * weatherRisk * wearRisk * pushRisk * traitRisk * (inCloud ? CH.CLOUD_CRASH : 1);
         if (Math.random() < simDt * crashRatePerSec) {
           c.dnf = true;
-          c.dnfReason = onSlicksInRain ? "Aquaplaning / Muro" : "Choque";
+          c.dnfReason = onSlicksInRain ? "Aquaplaning / Muro" : (c.paceMode === "push" && (c.attackLoad || 0) > 2.5 ? "Error al límite" : "Choque");
           state._ckptDirty = true;
           c.targetLateral = 17;
           logEvent("DNF_CRASH", c.code, {
             team: c.teamName,
             experience: c.experience,
+            paceMode: c.paceMode,
+            attackLaps: Number((c.attackLoad || 0).toFixed(2)),
             weather: Number(state.weather.toFixed(2)),
             tire: c.tire,
             tireLife: Math.round(c.tireLife),
             reason: c.dnfReason,
           });
-          addRadio("CHOQUE " + c.code, `¡${c.name} (${c.teamName}) se fue contra el muro (${c.dnfReason})!`, "warn");
+          addRadio("CHOQUE " + c.code, `¡${c.name} (${c.teamName}) pierde el control (${c.dnfReason})!`, "warn");
           deployNeutralization(c, true);
           if (state.redFlag) return;
           continue;
         }
       }
 
-      // 2. REAL MECHANICAL FAILURE (DNF) — depends on team reliability
-      const mechProb = ((104 - (c.reliability ?? c.carPerf)) / 100) * 0.000085 * (ruleOn("mechChaos") ? 4 : 1) * (c.pu ? FMRules.puRisk(c.pu.h) * puMode.risk : 1);
+      // 2. REAL MECHANICAL FAILURE (DNF) — depends on team reliability, ECU R&D, and driver attack load
+      const paceMechRisk = c.paceMode === "push" ? 1.38 : c.paceMode === "save" ? 0.62 : 1.0;
+      const mechProb = ((104 - (c.reliability ?? c.carPerf)) / 100) * 0.000085 * (c.puMechRisk || 1) * (ruleOn("mechChaos") ? 4 : 1) * (c.pu ? FMRules.puRisk(c.pu.h) * paceMechRisk : paceMechRisk);
       if (c.lap >= 2 && c.lap < cir.totalLaps && Math.random() < simDt * mechProb) {
         c.dnf = true;
         c.dnfReason = Math.random() < 0.65 ? "Motor" : "Hidráulico";
@@ -4933,7 +5081,9 @@
 
       const punctureMult = c.punctured ? 0.56 : 1.0;
       const yieldMult = c.lettingPassTimer > 0 ? 0.84 : 1.0;
-      let lapSpeed = (1 / cir.baseLapSec) * skillFactor * grip * paceMult * ersMult * drsMult * scFactor * punctureMult * yieldMult * puMode.spd
+      const defendDragMult = c._battleDrag ? 0.9925 : 1.0; // wheel-to-wheel battle (<0.5s) costs defensive line time to car ahead too!
+      c._battleDrag = false;
+      let lapSpeed = (1 / cir.baseLapSec) * skillFactor * grip * paceMult * ersMult * drsMult * scFactor * punctureMult * yieldMult * defendDragMult
         * (c.defendLeft > 0 ? RK.DEFEND_SPEED : 1) * (c.easeLeft > 0 ? RK.EASE_SPEED : 1) * (c.limpLeft > 0 ? RK.LIMP_SPEED : 1) * (c.slipLeft > 0 ? RK.SLIP_SPEED : 1);
 
       // Chaos magnet: slipstream pull toward the car ahead (not under SC/VSC, not into smoke)
@@ -4952,19 +5102,22 @@
         const aheadLapSpeed = ahead._lastLapSpeed || lapSpeed;
         lapSpeed = Math.min(lapSpeed, aheadLapSpeed * 0.995);
       } else if (ahead && ahead.pitState === "TRACK" && gapLaps > 0 && gapLaps < 0.009) {
+        // Close wheel-to-wheel battle within 0.5s compromises lines & loses time for BOTH battling cars!
+        const closeFight = gapSec <= 0.52 && ahead.lettingPassTimer <= 0;
+        if (closeFight) ahead._battleDrag = true;
+        const fightDrag = closeFight ? (0.963 + 0.007 * cir.overtakeEase) : (0.974 + 0.007 * cir.overtakeEase);
         const aggrBonus = isAggressive ? 0.22 : 0;
-        // Pushing helps to find the gap, it does not open it by itself
-        // A defended position holds until the chaser finds the gap; a much faster car just drives by
         const attack = (c.racecraft > ahead.racecraft ? 0.1 : 0) + (c.paceMode === "push" ? 0.15 * (1 - overheat) : 0) + (c.drsActive ? 0.2 : 0) + aggrBonus * 0.5;
         if (ahead.defendLeft > 0 && Math.random() < (simDt / cir.baseLapSec) * (RK.DEFEND_BREAK + attack)) { ahead.defendLeft = 0; ahead.defPress = 0; }
         const guarded = ahead.defendLeft > 0 && lapSpeed < (ahead._lastLapSpeed || 0) * RK.DEFEND_EDGE;
         const passChance = (c.racecraft > ahead.racecraft ? 0.35 + aggrBonus : 0) + (c.paceMode === "push" ? 0.3 * (1 - overheat) : 0);
         if (guarded && ahead.lettingPassTimer <= 0) {
-          lapSpeed = Math.min(lapSpeed * (0.972 + 0.008 * cir.overtakeEase), ahead._lastLapSpeed * (gapSec < 0.45 ? 0.985 : 0.998));
+          lapSpeed = Math.min(lapSpeed * fightDrag, ahead._lastLapSpeed * (gapSec < 0.45 ? 0.982 : 0.996));
         } else if (c.drsActive || ahead.lettingPassTimer > 0 || Math.random() < passChance * cir.overtakeEase) {
           c.targetLateral = ahead.lateral > 0 ? -7 : 7;
+          if (closeFight) lapSpeed *= 0.994; // side-by-side apex compromise even while overtaking
         } else {
-          lapSpeed *= (0.972 + 0.008 * cir.overtakeEase);
+          lapSpeed *= fightDrag;
         }
       } else {
         c.targetLateral = 0;
@@ -4995,7 +5148,12 @@
       }
 
       const mgmtFactor = 1.12 - (c.tireMgmt / 100) * 0.22;
-      stepTireHeat(c, deltaProg, state.safetyCar || state.vsc, isAggressive);
+      if (c.paceMode === "push" && !state.safetyCar && !state.vsc) {
+        c.attackLoad = (c.attackLoad || 0) + deltaProg;
+      } else {
+        c.attackLoad = Math.max(0, (c.attackLoad || 0) - deltaProg * 1.6);
+      }
+      stepTireHeat(c, deltaProg, state.safetyCar || state.vsc, isAggressive, wx);
       stepPuWear(c, deltaProg, state.safetyCar || state.vsc);
       c.tireLife = Math.max(0, c.tireLife - deltaProg * tInfo.wearBase * cir.wearFactor * wearMult * mgmtFactor);
 
@@ -5246,9 +5404,31 @@
     };
   }
 
-  // Technical inspection of both players and of the AI teams; may disqualify cars
+  // Technical inspection of both players, AI teams, and Official FIA Protests!
   function inspectCareerGp(sorted) {
     const out = {};
+    // Resolve official FIA protests first (player vs player, player vs AI, AI vs high-suspicion player)
+    if (typeof FMRules.resolveProtests === "function") {
+      const dirtyTeams = new Set(Object.keys((state && state.chaos && state.chaos.uses) || {}).filter((id) => state.chaos.uses[id] > 0));
+      const protests = FMRules.resolveProtests(champ, dirtyTeams, gpRng("protests"));
+      protests.forEach((pr) => {
+        const byName = (TEAMS.find((x) => x.id === pr.byTeamId) || {}).name || pr.byTeamId;
+        const tgName = (TEAMS.find((x) => x.id === pr.targetTeamId) || {}).name || pr.targetTeamId;
+        logEvent("FIA_PROTEST", pr.targetTeamId, pr);
+        if (pr.upheld) {
+          const tCars = sorted.filter((c) => c.teamId === pr.targetTeamId && !c.dnf);
+          if (tCars[0]) {
+            tCars[0].fiaTimePenalty = (tCars[0].fiaTimePenalty || 0) + (pr.penaltySec || 25);
+            tCars[0].finishTime += (pr.penaltySec || 25);
+          }
+          addRadio("⚖️ PROTESTA FIA", `¡Protesta de ${byName} contra ${tgName} ACEPTADA! Pieza/trampa sancionada: +${pr.penaltySec || 25}s en carrera, −${pr.pointsLost || 12} pts WCC y multa.`, "warn");
+        } else if (pr.abusivePenalty) {
+          addRadio("⚖️ SANCIÓN FIA", `¡Protesta falsa reiterada de ${byName} contra ${tgName}! La FIA sanciona a ${byName} con −$1.8M, −8 pts WCC y pérdida de protestas.`, "warn");
+        } else {
+          addRadio("⚖️ FIA", `Protesta de ${byName} contra ${tgName} desestimada: auto legal. Reprensión oficial (${pr.reprimands || 1}/2) para ${byName}.`, "pit");
+        }
+      });
+    }
     FMRules.applyTips(champ);
     ["host", "guest"].forEach((side) => {
       const acc = champ.accounts[side];
@@ -5294,6 +5474,7 @@
           driverIdx: c.driverIdx, pos: i + 1, dnf: !!c.dnf, gridPos: c.gridPos || i + 1,
           points: pointsFor(c, i, mult), jealous: !!(c.traits && c.traits.includes("jealous")),
           retired: !!c.retired, half: c.progress >= currentCircuit.totalLaps / 2,
+          penSec: (c.fiaTimePenalty || 0) + (c.dryCompoundPenalty ? 15 : 0) + (c.twoStopPenalty ? 20 : 0),
           pu: c.pu ? { start: [...c.pu.s], end: [...c.pu.h] } : undefined,
         });
       });
@@ -7650,6 +7831,9 @@
     if (s) mpSession.guestTeamId = s.guest.teamId || null;
     const coop = mpSession.mpMode === "coop";
     if (gameMode === "career") {
+      if (mpSession.role === "host" && !careerSlot) {
+        careerSlot = CAREER_SLOTS.find(slotIsEmpty) || CAREER_SLOTS[0];
+      }
       const meta = JSON.stringify([selectedTeamId, coop ? "coop" : mpSession.guestTeamId, newCfg, myTeamConfig, guestMyTeamConfig]);
       if (!champ || (careerMeta !== null && careerMeta !== meta)) {
         createCareer(newCfg); // not started yet: other teams or format mean another career
@@ -8489,6 +8673,18 @@
     lastLoopErrorLogAt = now;
     fmLog("anomaly", "LOOP_ERROR", String(e && e.message), { severity: "error" });
     console.error(e);
+  }
+
+  // Close open tactical dropdowns on outside click
+  if (typeof document.addEventListener === "function") {
+    document.addEventListener("click", (e) => {
+      if (e.target && e.target.closest && e.target.closest(".tac-group")) return;
+      document.querySelectorAll(".tac-group.is-open").forEach((g) => {
+        g.classList.remove("is-open");
+        const bt = g.querySelector(".tac-trigger");
+        if (bt) bt.setAttribute("aria-expanded", "false");
+      });
+    });
   }
 
   function loop(ts) {

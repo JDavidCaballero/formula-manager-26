@@ -124,16 +124,65 @@
 .ctrl-col .ctrl-label { font-size: 9px; line-height: 11px; }
 .ctrl-col .seg-group { display: flex; width: 100%; }
 .ctrl-col .seg-group button { flex: 1; min-width: 0; min-height: 26px; padding: 2px 2px; font-size: 10px; overflow: hidden; white-space: nowrap; }
+.tac-bar {
+  display: flex;
+  gap: 6px;
+  position: relative;
+}
+.tac-group {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+}
+.tac-trigger {
+  width: 100%;
+  min-height: 27px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: #151b28;
+  color: var(--text);
+  font: 700 11px var(--font-ui);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.tac-trigger:hover { background: #1e273a; border-color: #4f6082; }
+.tac-trigger.has-active { border-color: #38bdf8; color: #e0f2fe; background: rgba(10, 132, 255, 0.16); }
+.tac-trigger.has-armed { border-color: #ffd166; color: #ffe599; background: rgba(255, 209, 102, 0.14); }
+.tac-caret { font-size: 9px; opacity: 0.75; transition: transform 0.15s ease; }
+.tac-group.is-open .tac-caret { transform: rotate(180deg); }
+.tac-menu {
+  display: none;
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 4px);
+  z-index: 35;
+  background: #0f141f;
+  border: 1px solid #3b4968;
+  border-radius: 8px;
+  padding: 5px;
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.72);
+  grid-template-columns: 1fr;
+  gap: 4px;
+  min-width: 148px;
+}
+.tac-group.is-open .tac-menu { display: grid; }
 .d-tactics {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(48px, 1fr));
+  grid-template-columns: 1fr;
   gap: 4px;
 }
 .d-pu {
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr)) minmax(84px, 1.3fr);
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 3px;
-  height: 24px;
+  height: 22px;
 }
 .pu-i { position: relative; height: 24px; background: #151b28; border: 1px solid var(--border); border-radius: 4px; overflow: hidden; min-width: 0; }
 .pu-i i { position: absolute; left: 0; right: 0; bottom: 0; display: block; }
@@ -157,13 +206,16 @@
 .btn-map[data-mode="save"] { border-color: var(--green); color: var(--green); }
 .btn-ret.is-armed { background: #c0392b; color: #fff; border-color: #ff6b6b; }
 .btn-ret.is-queued:not(.is-armed) { border-color: var(--yellow); color: var(--yellow); }
+.tac-menu button,
 .d-tactics button {
-  min-height: 26px;
-  padding: 2px 3px;
-  font-size: 10px;
-  line-height: 11px;
+  min-height: 28px;
+  padding: 4px 8px;
+  font-size: 11px;
+  line-height: 1.15;
+  text-align: left;
   white-space: nowrap;
   overflow: hidden;
+  text-overflow: ellipsis;
   border-radius: 6px;
   border: 1px solid var(--border);
   background: #1a2130;
@@ -172,7 +224,10 @@
   font-family: var(--font-ui);
   font-weight: 700;
 }
-.d-tactics button:disabled { opacity: 0.4; cursor: not-allowed; }
+.tac-menu button:hover:not(:disabled),
+.d-tactics button:hover:not(:disabled) { background: #243047; border-color: #526488; }
+.tac-menu button:disabled,
+.d-tactics button:disabled { opacity: 0.42; cursor: not-allowed; }
 .d-tactics .btn-hold, .d-tactics .btn-order { min-width: 0; }
 .d-tactics .btn-t34 { min-width: 0; }
 .btn-def.active { background: #0a84ff; color: #fff; border-color: #60a5fa; }

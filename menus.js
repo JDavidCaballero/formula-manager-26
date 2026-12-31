@@ -5,6 +5,11 @@
   let onAct = null;
   let onInput = null;
   let installed = false;
+  let councilRevealedSeason = 0;
+  let councilRolling = false;
+  let councilRollTimer = null;
+  let lastCouncilEl = null;
+  let lastCouncilModel = null;
   const cache = new WeakMap();
 
   const esc = (v) => FMLobbyCore.escapeHtml(v);
@@ -85,6 +90,11 @@
       if (onInput) onInput(el.dataset.vol, Number(el.value), el);
     });
     document.addEventListener("click", (ev) => {
+      const scrBtn = ev.target && ev.target.closest ? ev.target.closest("#btn-fia-scrutiny") : null;
+      if (scrBtn && !scrBtn.disabled) {
+        startCouncilScrutiny();
+        return;
+      }
       const el = ev.target && ev.target.closest ? ev.target.closest("[data-m]") : null;
       if (!el || !onAct || el.disabled || el.getAttribute("aria-disabled") === "true") return;
       onAct(el.dataset.m, { ...el.dataset }, el);
@@ -333,6 +343,34 @@
   }
 
   /* ---------- 1. home ---------- */
+  function startCouncilScrutiny() {
+    if (councilRolling || !lastCouncilEl || !lastCouncilModel) return;
+    const targetSeason = (lastCouncilModel.career && lastCouncilModel.career.season) || 1;
+    councilRolling = true;
+    const btnEl = lastCouncilEl.querySelector("#btn-fia-scrutiny");
+    if (btnEl) btnEl.disabled = true;
+    const tallies = Array.from(lastCouncilEl.querySelectorAll(".mx-tally.is-secret"));
+    const started = Date.now();
+    if (councilRollTimer) clearInterval(councilRollTimer);
+    councilRollTimer = setInterval(() => {
+      for (const el of tallies) {
+        const y = Math.floor(Math.random() * 11);
+        const n = 10 - y;
+        el.innerHTML = `<span class="is-rolling">🗳️ Escrutinio en directo… Sí: <b>${y}</b> · No: <b>${n}</b></span>`;
+      }
+      if (Date.now() - started >= 1800) {
+        clearInterval(councilRollTimer);
+        councilRollTimer = null;
+        councilRolling = false;
+        councilRevealedSeason = targetSeason;
+        if (lastCouncilEl && lastCouncilModel) {
+          cache.delete(lastCouncilEl);
+          council(lastCouncilEl, lastCouncilModel);
+        }
+      }
+    }, 110);
+  }
+
   function saveLine(s, withTeam) {
     const parts = [];
     if (withTeam) parts.push(s.teamName);
@@ -349,6 +387,12 @@
   }
 
   function home(el, m) {
+    councilRevealedSeason = 0;
+    councilRolling = false;
+    if (councilRollTimer) {
+      clearInterval(councilRollTimer);
+      councilRollTimer = null;
+    }
     const saves = list(m.saves).slice(0, 3);
     while (saves.length < 3) saves.push(null);
     const used = saves.filter(Boolean).length;
@@ -437,11 +481,22 @@
     const dev = (career.teamsDev || {})[acc.teamId] || {};
     const share = list(acc.cars).length === 1 ? 0.5 : 1;
     const len = FMRules.lenScale(career.seasonLen);
-    const sponsors = FMRules.availableSponsors(nz(dev.carPerf, 0)).map((s) => {
-      const reward = nz(s.rewardM, 0) * len * share;
-      const sel = acc.sponsorId === s.id;
-      return `<button type="button" class="mx-sponsor${sel ? " is-sel" : ""}" data-m="buy" data-act="sponsor-${esc(s.id)}" data-fk="sp-${esc(s.id)}" aria-pressed="${sel ? "true" : "false"}"${canBuy ? "" : " disabled"}><span class="mx-ico" aria-hidden="true">${esc(s.icon)}</span><b>${esc(s.name)}</b><small>${esc(s.desc)}</small><span class="mx-price">+${money(reward)} / GP</span></button>`;
-    }).join("");
+    const spList =
+      Array.isArray(acc.gpSponsors) && acc.gpSponsors.length
+        ? acc.gpSponsors
+            .map((gpSp) => {
+              const baseSp = sponsorOf(gpSp.id);
+              return baseSp ? { ...baseSp, rewardM: gpSp.rewardM } : null;
+            })
+            .filter(Boolean)
+        : FMRules.availableSponsors(nz(dev.carPerf, 0));
+    const sponsors = spList
+      .map((s) => {
+        const reward = nz(s.rewardM, 0) * len * share;
+        const sel = acc.sponsorId === s.id;
+        return `<button type="button" class="mx-sponsor${sel ? " is-sel" : ""}" data-m="buy" data-act="sponsor-${esc(s.id)}" data-fk="sp-${esc(s.id)}" aria-pressed="${sel ? "true" : "false"}"${canBuy ? "" : " disabled"}><span class="mx-ico" aria-hidden="true">${esc(s.icon)}</span><b>${esc(s.name)}</b><small>${esc(s.desc)}</small><span class="mx-price">+${money(reward)} / GP</span></button>`;
+      })
+      .join("");
     const factoryState = list(acc.pending).length ? "Mejora en camino" : acc.carDone ? "Proyecto hecho" : "Proyecto libre";
     const lowest = list(acc.cars).reduce((best, idx) => {
       const mo = nz(acc.morale[idx], 80);
@@ -463,7 +518,16 @@
       tile("parts", "Piezas", puTitle, pu.pen > 0 ? "Sanción en parrilla pendiente" : "Motor, caja y batería"),
       tile("team", "Equipo", lowest ? driverOf(acc.teamId, lowest.idx).code + " " + Math.round(lowest.mo) + " de moral" : "Sin pilotos", staffCount + " de 3 contratados"),
       career.shady ? tile("shady", "Bajo la mesa", plural(list(acc.offers).length, "oferta", "ofertas"), plural(list(acc.greyParts).length, "pieza gris", "piezas grises")) : "",
-      m.twoP && oth ? tile("rival", career.mp === "coop" ? "Compañero" : "Rival", teamName(oth.teamId), money(oth.budgetM) + " · " + Math.round(nz(oth.suspicion, 0)) + "% sospecha") : "",
+      m.twoP && oth
+        ? tile(
+            "rival",
+            career.mp === "coop" ? "Compañero" : "Rival",
+            teamName(oth.teamId),
+            career.mp === "rivals"
+              ? `P${posOf(career, oth.teamId)} · ${nz((career.teamPts || {})[oth.teamId], 0)} pts · 🔒 Confidencial`
+              : money(oth.budgetM) + " · " + Math.round(nz(oth.suspicion, 0)) + "% sospecha"
+          )
+        : "",
       `<button type="button" class="mx-tile" data-m="standings" data-fk="standings"><small>Clasificación</small><b>Tabla</b><span>Pilotos y constructores</span></button>`,
     ].join("");
     const raced = nz((career.teamPts || {})[acc.teamId], 0) > 0 || nz(career.roundIdx, 0) > 0;
@@ -491,6 +555,8 @@
         return "Sin repuesto";
       case "nothing":
         return "Nada que cambiar";
+      case "no_protests":
+        return "Sin protestas restantes esta temporada";
       case "not_allowed":
       case "unknown":
         return "No disponible";
@@ -534,6 +600,11 @@
       return "Monta repuesto de " + pn + ": " + drv(Number(m[2]));
     }
     if ((m = a.match(/^pu-auto-([01])$/))) return "Puesta a punto: " + drv(Number(m[1]));
+    if ((m = a.match(/^puspec-(ice|tc|mgu|bat|ecu|gbx)$/))) {
+      const p = FMRules.PART_INFO[FMRules.PARTS.indexOf(m[1])];
+      return p && p.upName ? p.upName : "I+D Motor: " + m[1].toUpperCase();
+    }
+    if ((m = a.match(/^protest-([\w-]+)$/))) return "Protesta FIA contra " + teamName(m[1]);
     return a;
   }
 
@@ -607,7 +678,14 @@
       const lv = nz(acc.chaosLv, 0);
       cards.push(`<section class="mx-card"><header class="mx-card-h"><span class="mx-ico" aria-hidden="true">🃏</span><div><h3 class="mx-h3">Taller de trucos</h3><small>La barra de caos se llena 12% más rápido por nivel · Nivel ${lv}/2</small></div></header><div class="mx-acts">${buy(ctx, "chaos-lv", "Mejorar taller", { primary: true })}</div></section>`);
     }
-    return `<div class="mx-cards mx-scroll">${cards.join("")}</div>`;
+    const puSpec = Array.isArray(dev.puSpec) ? dev.puSpec : [0, 0, 0, 0, 0, 0];
+    const puCards = FMRules.PART_INFO.map((P, idx) => {
+      const lvl = clamp(Math.round(nz(puSpec[idx], 0)), 0, 4);
+      const pips = [1, 2, 3, 4].map((i) => `<i class="${i <= lvl ? "is-on" : ""}"></i>`).join("");
+      const tip = `<span class="trait-pill" data-tip="${esc(P.upTip || P.desc)}">ℹ️ Circuito</span>`;
+      return `<section class="mx-card"><header class="mx-card-h"><span class="mx-ico" aria-hidden="true">${esc(P.icon)}</span><div><h3 class="mx-h3">${esc(P.upName || P.name)}</h3><small>${esc(P.desc)}</small></div>${tip}</header><div class="mx-pips" aria-label="Nivel ${lvl} de 4">${pips}<span class="mx-muted">Nivel ${lvl}/4</span></div><div class="mx-acts">${buy(ctx, "puspec-" + P.id, "Mejorar " + P.short, { primary: lvl === 0 })}</div></section>`;
+    }).join("");
+    return `<div class="mx-scroll mx-factory-tab"><div class="mx-cards">${cards.join("")}</div><h3 class="mx-h3">🔬 Desarrollo Especializado de Unidad de Potencia (1 mejora de motor por GP)</h3><div class="mx-cards mx-pu-spec-grid">${puCards}</div></div>`;
   }
 
   /* ---------- power unit parts ---------- */
@@ -742,11 +820,38 @@
     return `<div class="mx-scroll mx-shady">${meter("Sospecha FIA", acc.suspicion)}<p class="mx-muted">Sube con cada trampa. A 100 la FIA investiga: multa de $5M y −15 puntos.</p><h3 class="mx-h3">Piezas grises</h3><div class="mx-cards">${grey}</div><h3 class="mx-h3">Sobornos</h3>${inspector}${chaosFia}<h4 class="mx-h4">Soplo a un rival${acc.tipTeamId ? " (ya usado)" : ""}</h4><div class="mx-chips">${tipTeams}</div><h3 class="mx-h3">Ofertas</h3>${offers ? `<div class="mx-cards">${offers}</div>` : `<p class="mx-muted">Sin ofertas este GP.</p>`}</div>`;
   }
 
+  function fiaTab(ctx) {
+    const { career, acc } = ctx;
+    const left = nz(acc.protestsLeft, 2);
+    const reps = nz(acc.reprimands, 0);
+    const otherAcc = career.mp === "rivals" && career.accounts ? career.accounts[otherOf(ctx.who)] : null;
+    const teamIds = Object.keys(career.teamsDev || {}).filter((id) => id !== acc.teamId);
+    teamIds.sort((a, b) => posOf(career, a) - posOf(career, b));
+    const banner = acc.protestTargetId
+      ? `<p class="mx-banner">🎯 Protesta presentada contra: <b>${esc(teamName(acc.protestTargetId))}</b></p>`
+      : "";
+    const rows = teamIds
+      .map((id) => {
+        const isHumanRival = !!(otherAcc && otherAcc.teamId === id);
+        const pts = nz((career.teamPts || {})[id], 0);
+        const pos = posOf(career, id);
+        const badge = isHumanRival ? `<span class="mx-chip is-warn">👤 Rival 2P</span>` : "";
+        return `<article class="mx-card mx-fia-row"><header class="mx-card-h"><div><h3 class="mx-h3">${esc(teamName(id))}</h3><small>P${pos} en Constructores · ${pts} pts</small></div>${badge}</header><div class="mx-acts">${buy(ctx, "protest-" + id, "Protestar a " + teamName(id), { primary: isHumanRival })}</div></article>`;
+      })
+      .join("");
+    return `<div class="mx-scroll mx-fia-tab"><section class="mx-card"><div class="mx-kvs"><div class="mx-kv"><small>Protestas oficiales disponibles</small><b>${left}/2</b></div><div class="mx-kv"><small>Reprensiones FIA</small><b>${reps}/2</b></div></div><p class="mx-muted">Solicita escrutinio técnico contra una escudería sospechosa ($0.4M de fianza). Si lleva piezas ilegales o juego sucio: DSQ/+25s, −12 pts, multa y recuperas $1.2M. Si está limpia: recibes reprensión FIA (a la 2ª falsa acusación: −$1.8M y −8 pts).</p></section>${banner}<div class="mx-cards">${rows}</div></div>`;
+  }
+
   function rivalTab(ctx) {
     const { career, who } = ctx;
     const other = otherOf(who);
     const oth = career.accounts ? career.accounts[other] : null;
     if (!oth) return `<p class="mx-muted">Sin datos del rival.</p>`;
+    if (career.mp === "rivals") {
+      const pos = posOf(career, oth.teamId);
+      const pts = nz((career.teamPts || {})[oth.teamId], 0);
+      return `<div class="mx-scroll mx-rival"><section class="mx-card"><header class="mx-card-h"><div><h3 class="mx-h3">${esc(teamName(oth.teamId))}</h3><small>🔒 Información confidencial de escudería rival</small></div></header><div class="mx-kvs"><div class="mx-kv"><small>Posición WCC</small><b>P${pos}</b></div><div class="mx-kv"><small>Puntos</small><b>${pts} pts</b></div></div><p class="mx-muted">En modo Rivales no puedes ver el presupuesto, desarrollo, piezas ni acciones del rival.</p><div class="mx-acts">${buy(ctx, "protest-" + oth.teamId, "🕵️ Solicitar Inspección FIA a " + teamName(oth.teamId), { primary: true })}</div></section></div>`;
+    }
     const dev = (career.teamsDev || {})[oth.teamId] || {};
     const cars = list(oth.cars);
     const avgBonus = cars.length ? cars.reduce((s, i) => s + nz((oth.carBonus || [])[i], 0), 0) / cars.length : 0;
@@ -765,13 +870,16 @@
   function historyTab(ctx) {
     const { career, who } = ctx;
     const other = otherOf(who);
+    const isRivals = career.mp === "rivals";
     const feed = list(career.feed)
+      .filter((f) => !isRivals || f.who === who)
       .slice(0, 20)
       .map((f) => `<li><span class="mx-who">${f.who === who ? "Tú" : career.mp === "coop" ? "Compañero" : "Rival"}</span> ${esc(actText(career, f.act, f.who))} <b>${f.costM ? money(f.costM) : ""}</b> <small>${nz(f.round, 0) > 0 ? "GP " + esc(f.round) : "Pretemporada"}</small></li>`)
       .join("");
     const gpLine = (w, label) => {
       const r = career.lastGp ? career.lastGp[w] : null;
       if (!r) return "";
+      if (isRivals && w !== who) return `<p class="mx-muted">${label}: ${esc(r.points)} pts</p>`;
       return `<p class="mx-muted">${label}: ${esc(r.points)} pts · premio ${money(r.prizeM)} · patrocinio ${r.sponsorMet ? "✔" : "✘"} ${money(r.sponsorM)}</p>`;
     };
     return `<div class="mx-scroll mx-history"><section class="mx-card"><h3 class="mx-h3">Último GP</h3>${gpLine(who, "Tú")}${ctx.twoP ? gpLine(other, career.mp === "coop" ? "Compañero" : "Rival") : ""}</section><section class="mx-card"><h3 class="mx-h3">Acciones</h3><ul class="mx-feed">${feed || "<li class=\"mx-muted\">Todavía no hay acciones.</li>"}</ul></section></div>`;
@@ -795,7 +903,7 @@
       pend,
       teams: list(m.teams).length ? m.teams : teamsAll(),
     };
-    const tabs = [["factory", "Fábrica"], ["parts", "Piezas"], ["team", "Equipo"]]
+    const tabs = [["factory", "Fábrica"], ["parts", "Piezas"], ["team", "Equipo"], ["fia", "🕵️ FIA"]]
       .concat(career.shady ? [["shady", "Bajo la mesa"]] : [])
       .concat(ctx.twoP ? [["rival", m.otherLabel || (career.mp === "coop" ? "Compañero" : "Rival")]] : [])
       .concat([["history", "Historial"]]);
@@ -809,6 +917,7 @@
       cur === "factory" ? factoryTab(ctx)
       : cur === "parts" ? partsTab(ctx)
       : cur === "team" ? teamTab(ctx)
+      : cur === "fia" ? fiaTab(ctx)
       : cur === "shady" ? shadyTab(ctx)
       : cur === "rival" ? rivalTab(ctx)
       : historyTab(ctx);
@@ -817,6 +926,9 @@
 
   /* ---------- 6. council ---------- */
   function council(el, m) {
+    lastCouncilEl = el;
+    lastCouncilModel = m;
+    if (councilRolling) return;
     const career = m.career || {};
     const who = m.who === "guest" ? "guest" : "host";
     const other = otherOf(who);
@@ -850,22 +962,38 @@
       fired = `<section class="mx-card"><p class="mx-banner is-bad">Te despidieron. Elige tu próximo equipo.</p><div class="mx-team-grid">${offers}</div></section>`;
     }
     let props = "";
+    let scrutinyBar = "";
     if (career.mgmt && c && list(c.picks).length) {
       const ctx = { career, who, acc: career.accounts ? career.accounts[who] : null, canBuy: true, pend: m.pending instanceof Set ? m.pending : new Set() };
       const shady = !!career.shady;
+      const myVotes = c.votes && c.votes[who] ? c.votes[who] : [];
+      const allVoted = list(c.picks).every((_, i) => myVotes[i] === "yes" || myVotes[i] === "no");
+      const curSeason = career.season || 1;
+      if (!allVoted && councilRevealedSeason === curSeason) councilRevealedSeason = 0;
+      const revealed = councilRevealedSeason === curSeason;
       props = list(c.picks)
         .map((pick, i) => {
           const p = list(catalog("FIA_RULE_PROPOSALS")).find((x) => x.id === pick.id) || { name: pick.id, icon: "📜", desc: "" };
+          const title = (pick.repeal ? "🔄 Derogar: " : "") + p.name;
+          const desc = (pick.repeal ? "Quitar regla activa de temporadas pasadas — " : "") + p.desc;
           const t = FMRules.tally(career, i);
-          const my = (c.votes && c.votes[who] ? c.votes[who] : [])[i];
+          const my = myVotes[i];
           const oth = twoP && c.votes && c.votes[other] ? c.votes[other][i] : undefined;
           const vt = (v) => (v === "yes" ? "Sí" : v === "no" ? "No" : "Sin voto");
-          return `<article class="mx-card mx-prop"><header class="mx-card-h"><span class="mx-ico" aria-hidden="true">${esc(p.icon)}</span><div><h3 class="mx-h3">${esc(p.name)}</h3><small>${esc(p.desc)}</small></div></header><div class="mx-tally"><span>Sí ${t.yes}</span><span>No ${t.no}</span><span class="mx-status ${t.passed ? "is-ok" : "is-bad"}">${t.passed ? "APROBADA" : "RECHAZADA"}</span></div><small class="mx-muted">Votos IA a favor: ${esc(pick.aiYes)} de 10${twoP ? ` · ${career.mp === "coop" ? "Compañero" : "Rival"}: ${vt(oth)}` : ""}</small><div class="mx-votes mx-votes-2">${buy(ctx, "vote-" + i + "-yes", "Votar sí", { pressed: my === "yes", noPrice: true })}${buy(ctx, "vote-" + i + "-no", "Votar no", { pressed: my === "no", noPrice: true })}</div>${shady ? `<div class="mx-votes mx-votes-col">${buy(ctx, "bribe-yes-" + i, "Comprar voto a favor")}${buy(ctx, "bribe-no-" + i, "Comprar voto en contra")}</div>` : ""}</article>`;
+          const badge = pick.repeal ? (t.passed ? "DEROGADA" : "MANTENIDA") : (t.passed ? "APROBADA" : "RECHAZADA");
+          const othPreTxt = career.mp === "coop" ? vt(oth) : (oth === "yes" || oth === "no" ? "Voto emitido (secreto)" : "Votando…");
+          const tallyHtml = revealed
+            ? `<div class="mx-tally"><span>Sí ${t.yes}</span><span>No ${t.no}</span><span class="mx-status ${t.passed ? "is-ok" : "is-bad"}">${badge}</span></div><small class="mx-muted">Votos IA a favor: ${esc(pick.aiYes)} de 10${twoP ? ` · ${career.mp === "coop" ? "Compañero" : "Rival"}: ${vt(oth)}` : ""}</small>`
+            : `<div class="mx-tally is-secret"><span>🗳️ Urna FIA cerrada ( Sí: ? · No: ? )</span></div><small class="mx-muted">${twoP ? `${career.mp === "coop" ? "Compañero" : "Rival"}: ${othPreTxt}` : "Voto secreto hasta el escrutinio"}</small>`;
+          return `<article class="mx-card mx-prop"><header class="mx-card-h"><span class="mx-ico" aria-hidden="true">${esc(p.icon)}</span><div><h3 class="mx-h3">${esc(title)}</h3><small>${esc(desc)}</small></div></header>${tallyHtml}<div class="mx-votes mx-votes-2">${buy(ctx, "vote-" + i + "-yes", "Votar sí", { pressed: my === "yes", noPrice: true })}${buy(ctx, "vote-" + i + "-no", "Votar no", { pressed: my === "no", noPrice: true })}</div>${shady ? `<div class="mx-votes mx-votes-col">${buy(ctx, "bribe-yes-" + i, "Comprar voto a favor")}${buy(ctx, "bribe-no-" + i, "Comprar voto en contra")}</div>` : ""}</article>`;
         })
         .join("");
+      if (!revealed && allVoted) {
+        scrutinyBar = `<div class="mx-scrutiny-bar"><button type="button" class="mx-btn mx-btn-primary" id="btn-fia-scrutiny"${councilRolling ? " disabled" : ""}>🗳️ Ver Escrutinio FIA en Tiempo Real</button></div>`;
+      }
     }
-    const extras = `<section class="mx-card"><h3 class="mx-h3">Extras de la próxima temporada</h3>${extrasHtml(m.extras || career.extras, { mgmt: !!career.mgmt, career: true, locked: !m.canEditExtras })}</section>`;
-    put(el, `<div class="mx-council mx-scroll"><div class="mx-split">${champs}${result ? result : `<div></div>`}</div>${fired}${props ? `<h3 class="mx-h3">Propuestas FIA</h3><div class="mx-cards">${props}</div>` : ""}${extras}</div>`);
+    const extras = `<section class="mx-card"><h3 class="mx-h3">Reglas base de la carrera (fijas tras iniciar campaña)</h3>${extrasHtml(m.extras || career.extras, { mgmt: !!career.mgmt, career: true, locked: true })}</section>`;
+    put(el, `<div class="mx-council mx-scroll"><div class="mx-split">${champs}${result ? result : `<div></div>`}</div>${fired}${props ? `<h3 class="mx-h3">Propuestas FIA</h3><div class="mx-cards">${props}</div>${scrutinyBar}` : ""}${extras}</div>`);
   }
 
   /* ---------- 7. help ---------- */
@@ -959,7 +1087,11 @@
     const probe = r.probe ?`<p class="mx-banner is-bad">La FIA abrió una investigación: multa de $5M y −15 puntos.</p>` : "";
     const delivered = nz(r.delivered, 0) > 0 ? `<span class="mx-chip is-ok">Mejora entregada +${nz(r.delivered, 0).toFixed(1)}</span>` : "";
     const rivalO = m.twoP && career.lastGp ? career.lastGp[other] : null;
-    const rival = rivalO ? `<div class="mx-rival-line">${career.mp === "coop" ? "Compañero" : "Rival"}: ${esc(rivalO.points)} pts · premio ${money(rivalO.prizeM)}</div>` : "";
+    const rival = rivalO
+      ? career.mp === "rivals"
+        ? `<div class="mx-rival-line">Rival: ${esc(rivalO.points)} pts</div>`
+        : `<div class="mx-rival-line">${career.mp === "coop" ? "Compañero" : "Rival"}: ${esc(rivalO.points)} pts · premio ${money(rivalO.prizeM)}</div>`
+      : "";
     put(
       el,
       `<div class="mx-report"><div class="mx-report-main"><div class="mx-results">${res}</div><div class="mx-kvs"><div class="mx-kv"><small>Puntos</small><b>${esc(r.points)}</b></div><div class="mx-kv"><small>Premio</small><b>${money(r.prizeM)}</b></div><div class="mx-kv"><small>Patrocinio ${r.sponsorMet ? "✔" : "✘"}</small><b>${money(r.sponsorM)}</b><span>${esc(sp ? sp.name : "")}</span></div><div class="mx-kv"><small>Gastos</small><b>-${money(r.costsM)}</b></div></div><p class="mx-muted">${esc(inspText(r))}</p>${puLines}${retireLine}${probe}<div>${delivered}</div></div>${rival}</div>`

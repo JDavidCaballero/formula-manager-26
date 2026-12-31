@@ -716,7 +716,7 @@
   function sanitizeRaceFinish(m) {
     put(m, "ep", int(m.ep, 1, 1e15, undefined));
     put(m, "n", int(m.n, 0, 1e15, undefined));
-    put(m, "ptsMult", int(m.ptsMult, 1, 2, undefined));
+    put(m, "ptsMult", num(m.ptsMult, 1, 4, undefined));
     put(m, "fastestLap", sanitizeFastestLap(m.fastestLap));
     if (Array.isArray(m.results)) m.results = m.results.map((r) => sanitizeFinishRow(r)).filter(Boolean).slice(0, MAX_CARS);
     else put(m, "results", undefined);

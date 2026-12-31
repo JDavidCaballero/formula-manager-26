@@ -25,7 +25,18 @@
   const greyOk = (id) => typeof id === "string" && greyPart(id) !== null;
   const sponsorOk = (id) => typeof id === "string" && sponsors().some((s) => s.id === id);
   const fiaIds = () => fiaCat().map((p) => p.id);
-  const RULE_IDS = ["doubleFinale", "reverseTop8", "twoStopsDry", "noDRS", "underdogSub"];
+  const RULE_IDS = [
+    "doubleFinale",
+    "reverseTop8",
+    "twoStopsDry",
+    "noDRS",
+    "underdogSub",
+    "strictLimits",
+    "coldTires",
+    "leaderBallast",
+    "sprintBonus",
+    "costCapFlex",
+  ];
   const OFFER_KINDS = ["shell", "plans", "radar", "tires"];
   const OFFER_PRICE = { shell: 0.9, plans: 1.8, radar: 0.6, tires: 1.2 };
   const INSPECT_KINDS = ["clean", "fine", "confiscate", "dsq", "none"];
@@ -127,6 +138,7 @@
         pitSkill: t.pitSkill,
         strategyIQ: t.strategyIQ,
         greyPartId: null,
+        puSpec: [0, 0, 0, 0, 0, 0],
         ...(cfg.mgmt ? { pu: [newPu(), newPu()], puFund: 1 } : {}),
       };
       for (const d of t.drivers || []) driverPts[d.code] = 0;
@@ -134,6 +146,8 @@
     const calendarIds = Array.isArray(o.calendarIds)
       ? o.calendarIds.slice()
       : (binottoCal()[seasonLen] || []).slice();
+    const activeRules = {};
+    for (const r of RULE_IDS) activeRules[r] = false;
     return {
       v: 2,
       seed: 1 + Math.floor(Math.random() * 1e9),
@@ -149,7 +163,7 @@
       driverPts,
       teamPts,
       teamsDev,
-      activeRules: { doubleFinale: false, reverseTop8: false, twoStopsDry: false, noDRS: false, underdogSub: false },
+      activeRules,
       mp: null,
       accounts: { host: null, guest: null },
       council: null,
@@ -188,9 +202,32 @@
       .map((kind, i) => ({ id: "o" + i + kind, kind, costM: OFFER_PRICE[kind] }));
   }
 
+  function rollGpSponsors(career, teamId, rng = Math.random) {
+    const dev = career && career.teamsDev ? career.teamsDev[teamId] : null;
+    const perf = dev ? dev.carPerf : 85;
+    const all = sponsors();
+    if (!all.length) return [];
+    let eligible = all.filter((s) => perf >= (s.minPerf || 0) && perf <= (s.maxPerf || 999));
+    if (eligible.length < 3) {
+      const rest = all.filter((s) => !eligible.includes(s) && perf >= (s.minPerf || 0));
+      eligible = eligible.concat(rest);
+    }
+    if (eligible.length < 3) {
+      const rest = all.filter((s) => !eligible.includes(s));
+      eligible = eligible.concat(rest);
+    }
+    const picks = shuffle(eligible, rng).slice(0, 3);
+    const statusMult = clamp(1.16 - (perf - 82) * 0.018, 0.78, 1.22);
+    return picks.map((s) => {
+      const jitter = 0.85 + rng() * 0.34;
+      return { id: s.id, rewardM: r2(s.rewardM * statusMult * jitter) };
+    });
+  }
+
   function newAccount(team, career, cars, rng = Math.random) {
     const dev = career.teamsDev[team.id];
     const perf = dev ? dev.carPerf : team.carPerf;
+    const gpSponsors = rollGpSponsors(career, team.id, rng);
     const list = availableSponsors(perf);
     const pick = list.length > 1 ? list[1] : list[0];
     const acc = {
@@ -201,9 +238,14 @@
       carBonus: [0, 0],
       pending: [],
       carDone: false,
+      puSpecDone: false,
       greyParts: [],
       t34Ammo: 0,
-      sponsorId: pick ? pick.id : null,
+      sponsorId: gpSponsors[0] ? gpSponsors[0].id : (pick ? pick.id : null),
+      gpSponsors,
+      protestsLeft: 2,
+      reprimands: 0,
+      protestTargetId: null,
       suspicion: 0,
       staff: { tech: 0, strat: 0, pit: 0 },
       inspector: false,
@@ -239,6 +281,9 @@
     host.greyParts = [...new Set([...host.greyParts, ...guest.greyParts])].slice(0, 2);
     host.pending = host.pending.concat(guest.pending);
     host.carDone = host.carDone || guest.carDone;
+    host.puSpecDone = host.puSpecDone || guest.puSpecDone;
+    host.protestsLeft = Math.max(host.protestsLeft ?? 2, guest.protestsLeft ?? 2);
+    host.protestTargetId = host.protestTargetId || guest.protestTargetId || null;
     host.suspicion = Math.max(host.suspicion, guest.suspicion);
     for (const k of ["inspector", "tipped", "intel", "softWear", "chaosFia"]) host[k] = host[k] || guest[k];
     host.chaosLv = Math.max(host.chaosLv || 0, guest.chaosLv || 0);
@@ -261,6 +306,10 @@
     host.carBonus = [host.carBonus[0], 0];
     g.carBonus = [0, b1];
     g.carDone = host.carDone;
+    g.puSpecDone = host.puSpecDone;
+    g.protestsLeft = 2;
+    g.reprimands = 0;
+    g.protestTargetId = null;
     g.staff = { tech: 0, strat: 0, pit: 0 };
     g.chaosLv = 0;
     g.chaosFia = false;
@@ -368,12 +417,60 @@
     distM: 0.35,
   };
   const PART_INFO = [
-    { id: "ice", icon: "🔥", name: "Motor de combustión", short: "ICE", desc: "Potencia. Gastado, el auto pierde ritmo." },
-    { id: "tc", icon: "🌀", name: "Turbo", short: "TC", desc: "Potencia en rectas y altura." },
-    { id: "mgu", icon: "⚡", name: "Híbrido (MGU)", short: "MGU", desc: "Recarga la batería al frenar." },
-    { id: "bat", icon: "🔋", name: "Batería", short: "BAT", desc: "Cuánta energía cabe." },
-    { id: "ecu", icon: "🧠", name: "Electrónica", short: "ECU", desc: "Avisos y fallos de motor." },
-    { id: "gbx", icon: "⚙️", name: "Caja de cambios", short: "CAJA", desc: "Aceleración y abandonos." },
+    {
+      id: "ice",
+      icon: "🔥",
+      name: "Motor de combustión",
+      short: "ICE",
+      desc: "Potencia. Gastado, el auto pierde ritmo.",
+      upName: "I+D Combustión (ICE)",
+      upTip: "Más caballos en rectas largas. Brilla en Monza, Spa, Bakú, Jeddah y Las Vegas; poco efecto en Mónaco.",
+    },
+    {
+      id: "tc",
+      icon: "🌀",
+      name: "Turbo",
+      short: "TC",
+      desc: "Potencia en rectas y altura.",
+      upName: "I+D Turbocompresor (TC)",
+      upTip: "Empuje en curvas rápidas y circuitos en altitud (México, Austria, Silverstone, Suzuka, Spa).",
+    },
+    {
+      id: "mgu",
+      icon: "⚡",
+      name: "Híbrido (MGU)",
+      short: "MGU",
+      desc: "Recarga la batería al frenar.",
+      upName: "I+D Híbrido (MGU-K)",
+      upTip: "Tracción eléctrica saliendo de curvas lentas y +10% recarga de batería ERS por nivel (clave en Mónaco, Singapur, Montreal).",
+    },
+    {
+      id: "bat",
+      icon: "🔋",
+      name: "Batería",
+      short: "BAT",
+      desc: "Cuánta energía cabe.",
+      upName: "I+D Batería (ES)",
+      upTip: "+6% potencia extra y menor gasto al usar ERS en Atacar, ideal para adelantar con o sin DRS.",
+    },
+    {
+      id: "ecu",
+      icon: "🧠",
+      name: "Electrónica",
+      short: "ECU",
+      desc: "Avisos y fallos de motor.",
+      upName: "I+D Electrónica (ECU)",
+      upTip: "Mapas de par suaves: -4% desgaste de neumáticos y -10% probabilidad de avería eléctrica por nivel.",
+    },
+    {
+      id: "gbx",
+      icon: "⚙️",
+      name: "Caja de cambios",
+      short: "CAJA",
+      desc: "Aceleración y abandonos.",
+      upName: "I+D Caja de Cambios",
+      upTip: "Cambios ultra-rápidos y agilidad en sectores lentos/callejeros (Mónaco, Hungría, Singapur, Zandvoort).",
+    },
   ];
   // Per circuit: [engine load, gearbox load]
   const PU_LOAD = {
@@ -423,15 +520,69 @@
   }
 
   function ensurePu(career) {
-    if (!career || !career.mgmt || !career.teamsDev) return career;
+    if (!career || !career.teamsDev) return career;
     for (const id of Object.keys(career.teamsDev)) {
       const d = career.teamsDev[id];
-      if (!Array.isArray(d.pu) || d.pu.length !== 2) {
+      if (!Array.isArray(d.puSpec) || d.puSpec.length !== PARTS.length) {
+        d.puSpec = PARTS.map(() => 0);
+      }
+      if (career.mgmt && (!Array.isArray(d.pu) || d.pu.length !== 2)) {
         d.pu = [newPu(), newPu()];
         d.puFund = 1;
       }
     }
     return career;
+  }
+
+  function circuitPuProfile(circuit) {
+    const c = typeof circuit === "string" ? circuits().find((x) => x.id === circuit) : circuit;
+    const cid = c && c.id ? c.id : "";
+    const load = puLoad(cid);
+    const drsLen =
+      c && Array.isArray(c.drsZones)
+        ? c.drsZones.reduce((s, z) => s + (Array.isArray(z) && z.length >= 2 ? Math.max(0, z[1] - z[0]) : 0), 0)
+        : 0.22;
+    const slowSharp =
+      c && Array.isArray(c.slowZones)
+        ? c.slowZones.reduce((s, z) => s + Math.max(0, 0.75 - (z && typeof z.mult === "number" ? z.mult : 0.6)), 0)
+        : 1.0;
+    const straightWeight = clamp(1.0 + (load[0] - 1) * 1.5 + (drsLen - 0.22) * 0.5, 0.4, 1.5);
+    const techWeight = clamp(0.8 + (1 - load[0]) * 0.95 + (load[1] - 1) * 0.8 + (slowSharp - 1.0) * 0.2, 0.4, 1.5);
+    const altFastWeight = clamp(0.7 + 0.45 * load[0], 0.4, 1.5);
+    return { straightWeight: r2(straightWeight), techWeight: r2(techWeight), altFastWeight: r2(altFastWeight) };
+  }
+
+  function circuitPuBonus(career, teamId, circuit) {
+    const prof = circuitPuProfile(circuit);
+    const dev = career && career.teamsDev ? career.teamsDev[teamId] : null;
+    const spec = dev && Array.isArray(dev.puSpec) ? dev.puSpec : [0, 0, 0, 0, 0, 0];
+    let perfDelta =
+      (spec[0] || 0) * 0.48 * prof.straightWeight +
+      (spec[1] || 0) * 0.38 * prof.altFastWeight +
+      (spec[2] || 0) * 0.32 * prof.techWeight +
+      (spec[5] || 0) * 0.44 * prof.techWeight;
+    if (career && career.activeRules && career.activeRules.leaderBallast && career.roundIdx > 0 && career.teamPts) {
+      const mine = career.teamPts[teamId] || 0;
+      if (mine > 0) {
+        const sortedIds = Object.keys(career.teamPts)
+          .filter((id) => (career.teamPts[id] || 0) > 0)
+          .sort(
+            (a, b) =>
+              (career.teamPts[b] || 0) - (career.teamPts[a] || 0) ||
+              ((career.teamsDev && career.teamsDev[b] ? career.teamsDev[b].carPerf : 0) -
+                (career.teamsDev && career.teamsDev[a] ? career.teamsDev[a].carPerf : 0))
+          );
+        if (sortedIds.slice(0, 2).includes(teamId)) perfDelta -= 1.2;
+      }
+    }
+    return {
+      perfDelta: r2(perfDelta),
+      ersRegenMult: r2(1 + (spec[2] || 0) * 0.1),
+      ersAttackMult: r2(1 + (spec[3] || 0) * 0.06),
+      tireWearMult: r2(1 - (spec[4] || 0) * 0.035),
+      mechRiskMult: r2(1 - (spec[4] || 0) * 0.09),
+      profile: { straightWeight: prof.straightWeight, techWeight: prof.techWeight },
+    };
   }
 
   function puOf(career, teamId, idx) {
@@ -598,6 +749,8 @@
       return { t: "pu", op: m[1], idx: Number(m[2]), part: PARTS.indexOf(m[3]) };
     }
     if ((m = /^pu-auto-([01])$/.exec(act))) return { t: "puauto", idx: Number(m[1]) };
+    if ((m = /^puspec-(ice|tc|mgu|bat|ecu|gbx)$/.exec(act))) return { t: "puspec", part: PARTS.indexOf(m[1]) };
+    if ((m = /^protest-([A-Za-z0-9_\-]+)$/.exec(act))) return { t: "protest", id: m[1] };
     return null;
   }
 
@@ -606,11 +759,12 @@
     return acc.carBonus[i] + acc.pending.reduce((s, p) => s + (p.cars.includes(i) ? p.bonus : 0), 0);
   }
 
-  function carCost(acc, dev, idxs) {
+  function carCost(acc, dev, idxs, career) {
     const level = Math.max(...idxs.map((i) => curBonus(acc, i))) / DEV.carStep;
     const f = clamp(1 + (dev.carPerf - 86) * 0.04, 0.7, 1.5);
     const tech = 1 - 0.08 * acc.staff.tech;
-    return DEV.carBase * Math.pow(DEV.carGrowth, level) * f * tech * (idxs.length === 1 ? DEV.soloFactor : 1);
+    const cap = career && career.activeRules && career.activeRules.costCapFlex ? 0.85 : 1;
+    return DEV.carBase * Math.pow(DEV.carGrowth, level) * f * tech * cap * (idxs.length === 1 ? DEV.soloFactor : 1);
   }
 
   function quote(career, who, act) {
@@ -633,7 +787,7 @@
 
     if (p.t === "car") {
       if (!dev || !p.idx.every((i) => acc.cars.includes(i))) return out("not_allowed", 0);
-      const cost = carCost(acc, dev, p.idx);
+      const cost = carCost(acc, dev, p.idx, career);
       if (acc.carDone) return fin("already", cost);
       if (p.idx.every((i) => curBonus(acc, i) >= DEV.carMax - 0.001)) return fin("maxed", cost);
       return fin(null, cost);
@@ -646,7 +800,8 @@
       if (!dev) return out("not_allowed", 0);
       const s = STAT_SPEC[p.key];
       const v = dev[s.field];
-      const cost = s.base * Math.pow(1.25, Math.max(0, s.exp(v))) * tech;
+      const cap = career.activeRules && career.activeRules.costCapFlex ? 0.85 : 1;
+      const cost = s.base * Math.pow(1.25, Math.max(0, s.exp(v))) * tech * cap;
       return fin(v >= s.max ? "maxed" : null, cost);
     }
     if (p.t === "staff") {
@@ -660,8 +815,30 @@
     }
     if (p.t === "sponsor") {
       if (!sponsorOk(p.id)) return out("unknown", 0);
-      if (!dev || !availableSponsors(dev.carPerf).some((s) => s.id === p.id)) return out("not_allowed", 0);
+      const pool =
+        Array.isArray(acc.gpSponsors) && acc.gpSponsors.length
+          ? acc.gpSponsors
+          : dev
+            ? availableSponsors(dev.carPerf)
+            : [];
+      if (!dev || !pool.some((s) => s.id === p.id)) return out("not_allowed", 0);
       return fin(null, 0);
+    }
+    if (p.t === "puspec") {
+      if (!dev || p.part < 0 || p.part >= PARTS.length) return out("not_allowed", 0);
+      const curLvl = Array.isArray(dev.puSpec) ? Math.round(num(dev.puSpec[p.part], 0, 4, 0)) : 0;
+      const cap = career.activeRules && career.activeRules.costCapFlex ? 0.85 : 1;
+      const cost = r2(1.45 * Math.pow(1.32, curLvl) * tech * cap);
+      if (acc.puSpecDone) return fin("already", cost);
+      if (curLvl >= 4) return fin("maxed", cost);
+      return fin(null, cost);
+    }
+    if (p.t === "protest") {
+      if (!own(career.teamsDev, p.id)) return out("unknown", 0);
+      if (p.id === acc.teamId) return out("not_allowed", 0);
+      if ((acc.protestsLeft ?? 2) <= 0) return fin("no_protests", 0.4);
+      if (acc.protestTargetId) return fin("already", 0.4);
+      return fin(null, 0.4);
     }
     if (p.t === "grey") {
       const g = greyPart(p.id);
@@ -831,12 +1008,32 @@
       case "vote":
         career.council.votes[who][p.i] = p.choice;
         break;
+      case "puspec": {
+        if (!Array.isArray(dev.puSpec) || dev.puSpec.length !== PARTS.length) dev.puSpec = PARTS.map(() => 0);
+        dev.puSpec[p.part] = clamp(Math.round(dev.puSpec[p.part] || 0) + 1, 0, 4);
+        acc.puSpecDone = true;
+        break;
+      }
+      case "protest":
+        acc.protestsLeft = Math.max(0, (acc.protestsLeft ?? 2) - 1);
+        acc.protestTargetId = p.id;
+        break;
       default:
         break;
     }
 
     acc.suspicion = clamp(acc.suspicion, 0, 100);
-    if (p.t !== "vote") {
+    const secretAct =
+      p.t === "protest" ||
+      p.t === "grey" ||
+      p.t === "inspector" ||
+      p.t === "tip" ||
+      p.t === "council" ||
+      p.t === "market" ||
+      p.t === "t34" ||
+      p.t === "chaosLv" ||
+      p.t === "chaosFia";
+    if (p.t !== "vote" && !(career.mp === "rivals" && secretAct)) {
       career.feed.unshift({ who, act, costM: q.costM, round: career.roundIdx, season: career.season });
       career.feed = career.feed.slice(0, 20);
     }
@@ -922,6 +1119,7 @@
     }
     acc.pending = [];
     acc.carDone = false;
+    acc.puSpecDone = false;
     return r2(best);
   }
 
@@ -941,17 +1139,26 @@
       top8_one: fin.some((e) => e.pos <= 8),
       double_pts: entries.length === 2 && fin.length === 2 && entries.every((e) => e.pos <= 10),
       podium_one: fin.some((e) => e.pos <= 3),
+      top14_both: entries.length === 2 && fin.length === 2 && fin.every((e) => e.pos <= 14),
+      gain_8: fin.reduce((sum, e) => sum + (e.gridPos - e.pos), 0) >= 8,
+      clean_gp: entries.length === 2 && fin.length === 2 && entries.every((e) => !e.dnf && !(e.penSec > 0)),
+      top5_one: fin.some((e) => e.pos <= 5),
+      double_top6: entries.length === 2 && fin.length === 2 && fin.every((e) => e.pos <= 6),
+      win_gp: fin.some((e) => e.pos === 1),
     };
     const sp = sponsors().find((x) => x.id === acc.sponsorId) || null;
+    const gpSp = Array.isArray(acc.gpSponsors) ? acc.gpSponsors.find((x) => x.id === acc.sponsorId) : null;
     const sponsorMet = !!sp && met[sp.id] === true;
     let prizeM = r2((2.4 + 0.07 * points) * s * share);
     const retirees = entries.filter((e) => e.retired && !e.half).length;
     const prizeBefore = prizeM;
     prizeM = Math.max(0, r2(prizeM - PU.distM * s * retirees));
     const retireM = r2(prizeBefore - prizeM);
-    const sponsorM = sponsorMet ? r2(sp.rewardM * s * share) : 0;
+    const sponsorReward = gpSp ? gpSp.rewardM : (sp ? sp.rewardM : 0);
+    const sponsorM = sponsorMet ? r2(sponsorReward * s * share) : 0;
     const salaries = 0.25 * (acc.staff.tech + acc.staff.strat + acc.staff.pit);
-    const costsM = r2(0.5 * share + salaries);
+    const baseCost = career.activeRules && career.activeRules.costCapFlex ? 0.35 : 0.5;
+    const costsM = r2(baseCost * share + salaries);
     acc.budgetM = Math.max(-5, r2(acc.budgetM + prizeM + sponsorM - costsM));
 
     for (const idx of acc.cars) {
@@ -997,10 +1204,16 @@
       puFinish(career, acc.teamId, idx, en);
     }
 
+    const prevSponsorId = acc.sponsorId;
+    acc.gpSponsors = rollGpSponsors(career, acc.teamId, rng);
+    if (acc.gpSponsors.length && !acc.gpSponsors.some((x) => x.id === acc.sponsorId)) {
+      acc.sponsorId = acc.gpSponsors[0].id;
+    }
+
     const report = {
       points: r2(points),
       prizeM,
-      sponsorId: acc.sponsorId,
+      sponsorId: prevSponsorId,
       sponsorMet,
       sponsorM,
       costsM,
@@ -1015,6 +1228,92 @@
     return report;
   }
 
+  function resolveProtests(career, dirtyTeamsSet, rng = Math.random) {
+    if (!career || !career.mgmt || !career.accounts) return [];
+    const dirty =
+      dirtyTeamsSet instanceof Set
+        ? dirtyTeamsSet
+        : new Set(Array.isArray(dirtyTeamsSet) ? dirtyTeamsSet : []);
+    const protests = [];
+    for (const side of ["host", "guest"]) {
+      const acc = career.accounts[side];
+      if (acc && acc.protestTargetId) {
+        protests.push({ bySide: side, byTeamId: acc.teamId, targetTeamId: acc.protestTargetId });
+      }
+    }
+    const owned = new Set(["host", "guest"].map((k) => career.accounts[k]).filter(Boolean).map((a) => a.teamId));
+    const aiIds = Object.keys(career.teamsDev || {}).filter((id) => !owned.has(id));
+    if (aiIds.length) {
+      for (const side of ["host", "guest"]) {
+        const acc = career.accounts[side];
+        if (acc && acc.suspicion >= 48 && rng() < 0.35) {
+          const aiTeamId = aiIds[Math.floor(rng() * aiIds.length)];
+          protests.push({ bySide: null, byTeamId: aiTeamId, targetTeamId: acc.teamId });
+          break;
+        }
+      }
+    }
+
+    const outcomes = [];
+    const accList = [career.accounts.host, career.accounts.guest].filter(Boolean);
+    for (const pr of protests) {
+      const tAcc = accList.find((a) => a.teamId === pr.targetTeamId) || null;
+      const tDev = career.teamsDev ? career.teamsDev[pr.targetTeamId] : null;
+      const byAcc = pr.bySide ? career.accounts[pr.bySide] : null;
+      const guilty =
+        (tAcc && tAcc.greyParts.length > 0) ||
+        (tDev && !!tDev.greyPartId) ||
+        dirty.has(pr.targetTeamId);
+      const caught = guilty && rng() < (tAcc && tAcc.inspector ? 0.62 : 0.9);
+      if (caught) {
+        if (tAcc && tAcc.greyParts.length) tAcc.greyParts.pop();
+        if (tDev) tDev.greyPartId = null;
+        if (tAcc) tAcc.budgetM = Math.max(-5, r2(tAcc.budgetM - 2.0));
+        career.teamPts[pr.targetTeamId] = Math.max(0, (career.teamPts[pr.targetTeamId] || 0) - 12);
+        if (byAcc) byAcc.budgetM = r2(byAcc.budgetM + 1.2);
+        outcomes.push({
+          byTeamId: pr.byTeamId,
+          targetTeamId: pr.targetTeamId,
+          upheld: true,
+          penaltySec: 25,
+          pointsLost: 12,
+          fineM: 2.0,
+        });
+      } else {
+        if (byAcc) {
+          byAcc.reprimands = (byAcc.reprimands || 0) + 1;
+          byAcc.morale = byAcc.morale.map((m) => Math.max(5, m - 4));
+          if (byAcc.reprimands >= 2) {
+            byAcc.budgetM = Math.max(-5, r2(byAcc.budgetM - 1.8));
+            career.teamPts[pr.byTeamId] = Math.max(0, (career.teamPts[pr.byTeamId] || 0) - 8);
+            byAcc.protestsLeft = 0;
+          }
+        }
+        outcomes.push({
+          byTeamId: pr.byTeamId,
+          targetTeamId: pr.targetTeamId,
+          upheld: false,
+          reprimands: byAcc ? byAcc.reprimands : 1,
+          abusivePenalty: !!(byAcc && byAcc.reprimands >= 2),
+        });
+      }
+    }
+
+    for (const acc of accList) acc.protestTargetId = null;
+    return outcomes;
+  }
+
+  function aiPuOrder(team) {
+    let h = 0;
+    const id = String((team && team.id) || "");
+    for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) >>> 0;
+    const mode = h % 4;
+    if (mode === 0) return [0, 1, 3, 2, 5, 4]; // top_speed: ice, tc
+    if (mode === 1) return [5, 2, 4, 3, 0, 1]; // technical: gbx, mgu
+    if (mode === 2) return [2, 3, 4, 5, 1, 0]; // hybrid: mgu, bat, ecu
+    return null; // balanced: lowest level first
+  }
+
   function developAI(career, catalog, teams, rng = Math.random) {
     const list = Array.isArray(teams) ? teams : teamsList();
     const owned = new Set([career.accounts.host, career.accounts.guest].filter(Boolean).map((a) => a.teamId));
@@ -1024,12 +1323,16 @@
     const mult = clamp(12 / career.seasonLen, 0.5, 1.6);
     for (const t of picks) {
       const dev = career.teamsDev[t.id];
+      if (!Array.isArray(dev.puSpec) || dev.puSpec.length !== PARTS.length) dev.puSpec = PARTS.map(() => 0);
       if (rng() < 0.5) {
         dev.carPerf = Math.max(dev.carPerf, Math.min(99.5, dev.carPerf + 1.0 * mult));
       } else {
         const k = ["reliability", "pitSkill", "strategyIQ"][Math.floor(rng() * 3)];
         dev[k] = Math.max(dev[k], Math.min(98, dev[k] + 2));
       }
+      const order = aiPuOrder(t) || PARTS.map((_, i) => i).sort((a, b) => (dev.puSpec[a] || 0) - (dev.puSpec[b] || 0));
+      const slot = order.find((i) => (dev.puSpec[i] || 0) < 4);
+      if (slot !== undefined) dev.puSpec[slot] = Math.min(4, (dev.puSpec[slot] || 0) + 1);
       if (career.shady && t.riskAppetite >= 0.48 && !dev.greyPartId && rng() < 0.16 && catalog.length) {
         dev.greyPartId = catalog[Math.floor(rng() * catalog.length)].id;
       }
@@ -1076,10 +1379,23 @@
       wcc[who] = { pos, prizeM, met, bonusM, strikes, fired };
     }
 
-    const pool = fiaCat().filter((p) => career.extras[p.id] !== true);
-    const picks = shuffle(pool, rng)
-      .slice(0, 3)
-      .map((p) => ({ id: p.id, aiYes: 4 + Math.floor(rng() * 3) }));
+    const wantCount = career.seasonLen <= 5 ? 2 : 3;
+    const active = career.activeRules || {};
+    const candidates = fiaCat()
+      .filter((p) => career.extras[p.id] !== true)
+      .map((p) =>
+        active[p.id] === true
+          ? { id: p.id, repeal: true, aiYes: 3 + Math.floor(rng() * 4) }
+          : { id: p.id, repeal: false, aiYes: 4 + Math.floor(rng() * 4) }
+      );
+    const repeals = shuffle(candidates.filter((c) => c.repeal), rng);
+    const fresh = shuffle(candidates.filter((c) => !c.repeal), rng);
+    let picks;
+    if (repeals.length > 0 && fresh.length >= wantCount - 1) {
+      picks = shuffle([repeals[0], ...shuffle([...repeals.slice(1), ...fresh], rng).slice(0, wantCount - 1)], rng);
+    } else {
+      picks = shuffle(candidates, rng).slice(0, wantCount);
+    }
     const council = {
       season: career.season,
       picks,
@@ -1104,10 +1420,14 @@
   }
 
   function nextSeason(career, baseTeams, rng = Math.random, extras) {
-    for (const r of RULE_IDS) career.activeRules[r] = false;
+    if (!isObj(career.activeRules)) career.activeRules = {};
+    for (const r of RULE_IDS) career.activeRules[r] = career.activeRules[r] === true;
     if (career.council) {
       career.council.picks.forEach((pick, i) => {
-        if (RULE_IDS.includes(pick.id) && tally(career, i).passed) career.activeRules[pick.id] = true;
+        if (!RULE_IDS.includes(pick.id)) return;
+        if (tally(career, i).passed) {
+          career.activeRules[pick.id] = !pick.repeal;
+        }
       });
     }
     const accs = [career.accounts.host, career.accounts.guest].filter(Boolean);
@@ -1136,6 +1456,13 @@
       a.suspicion = Math.round(a.suspicion * 0.5);
       a.goalPos = goalFor(career, a.teamId);
       a.offers = career.shady ? rollOffers(career, rng) : [];
+      a.gpSponsors = rollGpSponsors(career, a.teamId, rng);
+      if (a.gpSponsors.length && !a.gpSponsors.some((x) => x.id === a.sponsorId)) {
+        a.sponsorId = a.gpSponsors[0].id;
+      }
+      a.protestsLeft = 2;
+      a.reprimands = 0;
+      a.protestTargetId = null;
       a.softWear = false;
       a.intel = false;
       a.inspector = false;
@@ -1199,6 +1526,39 @@
     return !!(career && career.activeRules && career.activeRules[id] === true);
   }
 
+  function redactForRival(career, viewerSide) {
+    if (!career || career.mp !== "rivals") return career;
+    const otherSide = viewerSide === "guest" ? "host" : "guest";
+    const out = { ...career };
+    if (career.accounts) {
+      const oth = career.accounts[otherSide];
+      out.accounts = {
+        ...career.accounts,
+        [otherSide]: oth
+          ? {
+              ...oth,
+              greyParts: [],
+              t34Ammo: 0,
+              offers: [],
+              inspector: false,
+              chaosFia: false,
+              tipTeamId: null,
+              protestTargetId: null,
+              intel: false,
+              softWear: false,
+              suspicion: 0,
+              pending: [],
+              carDone: false,
+            }
+          : null,
+      };
+    }
+    if (Array.isArray(career.feed)) {
+      out.feed = career.feed.filter((f) => f && f.who === viewerSide);
+    }
+    return out;
+  }
+
   // ---------- Persistence ----------
 
   function sanitizeAccount(a, teamsDev) {
@@ -1226,6 +1586,13 @@
           .map((o) => ({ id: o.id, kind: o.kind, costM: num(o.costM, 0, 50, 0) }))
       : [];
     const tipTeamId = typeof a.tipTeamId === "string" && safeKey(a.tipTeamId) && own(teamsDev, a.tipTeamId) ? a.tipTeamId : null;
+    const protestTargetId = typeof a.protestTargetId === "string" && safeKey(a.protestTargetId) && own(teamsDev, a.protestTargetId) ? a.protestTargetId : null;
+    const gpSponsors = Array.isArray(a.gpSponsors)
+      ? a.gpSponsors
+          .slice(0, 3)
+          .filter((s) => isObj(s) && sponsorOk(s.id))
+          .map((s) => ({ id: s.id, rewardM: num(s.rewardM, 0, 50, 1.5) }))
+      : [];
     return {
       teamId: a.teamId,
       cars,
@@ -1234,9 +1601,14 @@
       carBonus: pair(a.carBonus, 0, 12, 0),
       pending,
       carDone: a.carDone === true,
+      puSpecDone: a.puSpecDone === true,
       greyParts,
       t34Ammo: Math.round(num(a.t34Ammo, 0, 2, 0)),
       sponsorId: sponsorOk(a.sponsorId) ? a.sponsorId : null,
+      gpSponsors,
+      protestsLeft: Math.round(num(a.protestsLeft, 0, 2, 2)),
+      reprimands: Math.round(num(a.reprimands, 0, 9, 0)),
+      protestTargetId,
       suspicion: num(a.suspicion, 0, 100, 0),
       staff: { tech: lvl(staffIn.tech), strat: lvl(staffIn.strat), pit: lvl(staffIn.pit) },
       inspector: a.inspector === true,
@@ -1306,7 +1678,7 @@
       ? c.picks
           .slice(0, 3)
           .filter((p) => isObj(p) && ids.includes(p.id))
-          .map((p) => ({ id: p.id, aiYes: Math.round(num(p.aiYes, 0, 10, 5)) }))
+          .map((p) => ({ id: p.id, repeal: p.repeal === true, aiYes: Math.round(num(p.aiYes, 0, 10, 5)) }))
       : [];
     const votesIn = isObj(c.votes) ? c.votes : {};
     const wccIn = isObj(c.wcc) ? c.wcc : {};
@@ -1361,6 +1733,7 @@
           pitSkill: num(d.pitSkill, 0, 99, 80),
           strategyIQ: num(d.strategyIQ, 0, 99, 80),
           greyPartId: greyOk(d.greyPartId) ? d.greyPartId : null,
+          puSpec: Array.isArray(d.puSpec) ? PARTS.map((_, i) => Math.round(num(d.puSpec[i], 0, 4, 0))) : [0, 0, 0, 0, 0, 0],
         };
         if (cfg.mgmt) {
           teamsDev[id].pu = sanitizePu(d.pu);
@@ -1505,6 +1878,7 @@
     newCareer,
     newAccount,
     availableSponsors,
+    rollGpSponsors,
     goalFor,
     ensureAccounts,
     greyBonus,
@@ -1516,6 +1890,7 @@
     applyTips,
     inspectAI,
     settle,
+    resolveProtests,
     developAI,
     openCouncil,
     tally,
@@ -1523,6 +1898,7 @@
     jobOffers,
     switchTeam,
     rule,
+    redactForRival,
     sanitizeCareer,
     migrateChampionship,
     migrateBinotto,
@@ -1534,6 +1910,8 @@
     puWearScale,
     newPu,
     ensurePu,
+    circuitPuProfile,
+    circuitPuBonus,
     puOf,
     puLoss,
     puRisk,

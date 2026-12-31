@@ -373,17 +373,19 @@ html.mob .pitwall-panel > .panel-header { display: none; }
 html.mob .driver-cards { flex-shrink: 0; min-width: 0; }
 html.mob .d-card { min-width: 0; }
 /* What matters most first: pace, ERS and BOXES are visible without scrolling */
+html.mob .d-card .tac-bar,
 html.mob .d-card .d-tactics { order: 2; }
 html.mob .d-card .d-pu { order: 3; }
 html.mob .d-card .pit-row { order: 1; }
 html.mob .d-card button { min-height: 40px; font-size: 12px; }
-html.mob .d-tactics { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+html.mob .tac-group.is-open .tac-menu { position: static; margin-top: 4px; box-shadow: none; }
+html.mob .d-tactics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 html.mob .d-tactics button { white-space: normal; line-height: 1.1; }
 html.mob .d-pu {
   height: auto;
-  min-height: 40px;
+  min-height: 28px;
   align-items: center;
-  grid-template-columns: repeat(6, minmax(0, 1fr)) minmax(64px, 1.6fr);
+  grid-template-columns: repeat(6, minmax(0, 1fr));
 }
 html.mob .pu-i { height: 26px; }
 html.mob .ctrl-pair { grid-template-columns: repeat(2, minmax(0, 1fr)); }

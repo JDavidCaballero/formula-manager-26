@@ -4,9 +4,9 @@ const POINTS_SYSTEM = [25, 18, 15, 12, 10, 8, 6, 4, 2, 1];
 
 // Tire compounds scaled for 25% race distances (~11-19 laps)
 const TIRES = {
-  S: { name: "Blando",     short: "S", color: "#ff3b30", grip: 1.028, wearBase: 19.5, wetGrip: 0.62 },
-  M: { name: "Medio",      short: "M", color: "#ffd60a", grip: 1.006, wearBase: 12.2, wetGrip: 0.65 },
-  H: { name: "Duro",       short: "H", color: "#f2f4f8", grip: 0.986, wearBase: 8.2,  wetGrip: 0.67 },
+  S: { name: "Blando",     short: "S", color: "#ff3b30", grip: 1.015, wearBase: 20.5, wetGrip: 0.62, optTemp: 23 },
+  M: { name: "Medio",      short: "M", color: "#ffd60a", grip: 1.004, wearBase: 11.8, wetGrip: 0.65, optTemp: 26 },
+  H: { name: "Duro",       short: "H", color: "#f2f4f8", grip: 0.994, wearBase: 7.4,  wetGrip: 0.67, optTemp: 29 },
   I: { name: "Intermedio", short: "I", color: "#30d158", grip: 0.945, wearBase: 11.5, wetGrip: 0.99 },
   W: { name: "Lluvia",     short: "W", color: "#0a84ff", grip: 0.895, wearBase: 9.8,  wetGrip: 1.03 },
 };
@@ -1022,12 +1022,18 @@ const BINOTTO_CALENDARS = {
 };
 
 const SPONSOR_POOL = [
-  { id: "finish_both", icon: "🛡️", name: "Seguros Helvetia", desc: "Terminar el GP con ambos monoplazas (sin DNF ni DSQ)", rewardM: 1.4, minPerf: 0 },
-  { id: "gain_5",      icon: "🚀", name: "RedWing Energy",   desc: "Remontar +5 posiciones combinadas respecto a la parrilla", rewardM: 1.8, minPerf: 0 },
-  { id: "top10_one",   icon: "🎯", name: "Brembo Tech",      desc: "Colocar al menos 1 auto en los puntos (Top 10)", rewardM: 2.0, minPerf: 0 },
-  { id: "top8_one",    icon: "💎", name: "Santander GP",     desc: "Terminar en el Top 8 con al menos un piloto", rewardM: 2.5, minPerf: 82 },
-  { id: "double_pts",  icon: "⚡", name: "Petronas Synth",   desc: "Doble puntuación: ambos pilotos en el Top 10", rewardM: 3.2, minPerf: 84 },
-  { id: "podium_one",  icon: "🏆", name: "Richard Mille",    desc: "Subir al Podio (Top 3) con cualquier piloto", rewardM: 4.0, minPerf: 88 },
+  { id: "finish_both", icon: "🛡️", name: "Seguros Helvetia",   desc: "Terminar el GP con ambos monoplazas (sin DNF ni DSQ)", rewardM: 1.4, minPerf: 0 },
+  { id: "gain_5",      icon: "🚀", name: "RedWing Energy",     desc: "Remontar +5 posiciones combinadas respecto a la parrilla", rewardM: 1.8, minPerf: 0 },
+  { id: "top10_one",   icon: "🎯", name: "Brembo Tech",        desc: "Colocar al menos 1 auto en los puntos (Top 10)", rewardM: 2.0, minPerf: 0 },
+  { id: "top8_one",    icon: "💎", name: "Santander GP",       desc: "Terminar en el Top 8 con al menos un piloto", rewardM: 2.5, minPerf: 82 },
+  { id: "double_pts",  icon: "⚡", name: "Petronas Synth",     desc: "Doble puntuación: ambos pilotos en el Top 10", rewardM: 3.2, minPerf: 84 },
+  { id: "podium_one",  icon: "🏆", name: "Richard Mille",      desc: "Subir al Podio (Top 3) con cualquier piloto", rewardM: 4.0, minPerf: 88 },
+  { id: "top14_both",  icon: "🔩", name: "Haas CNC Logistics", desc: "Clasificar ambos autos en el Top 14 sin abandonos", rewardM: 1.5, minPerf: 0, maxPerf: 87 },
+  { id: "gain_8",      icon: "🔥", name: "Gulf Racing Oil",    desc: "Remontar +8 posiciones combinadas respecto a la parrilla", rewardM: 2.3, minPerf: 0, maxPerf: 90 },
+  { id: "clean_gp",    icon: "🧼", name: "Rolex Precision",    desc: "Terminar con ambos autos y 0 segundos de sanción FIA", rewardM: 1.7, minPerf: 0 },
+  { id: "top5_one",    icon: "🏎️", name: "Pirelli Motorsport", desc: "Terminar en el Top 5 con al menos un monoplaza", rewardM: 2.7, minPerf: 85 },
+  { id: "double_top6", icon: "👑", name: "Aramco Performance", desc: "Ambos monoplazas dentro del Top 6", rewardM: 3.3, minPerf: 90 },
+  { id: "win_gp",      icon: "🥇", name: "Oracle Cloud Racing",desc: "Ganar el Gran Premio (P1)", rewardM: 3.8, minPerf: 92 },
 ];
 
 const GREY_PARTS_CATALOG = [
@@ -1037,11 +1043,16 @@ const GREY_PARTS_CATALOG = [
 ];
 
 const FIA_RULE_PROPOSALS = [
-  { id: "doubleFinale", icon: "✨", name: "Puntos Dobles en la Gran Final",    desc: "El último GP de la temporada otorga doble puntuación (50 pts al ganador)." },
-  { id: "reverseTop8",  icon: "🔄", name: "Parrilla Invertida Top 8",          desc: "Tras la Q3, los 8 primeros invierten posiciones de salida (P1 sale 8º, P8 sale 1º)." },
-  { id: "twoStopsDry",  icon: "🔧", name: "2 Paradas Obligatorias en Seco",    desc: "En carreras secas cada piloto debe hacer mínimo 2 paradas en boxes (o +20s FIA)." },
-  { id: "noDRS",        icon: "🚫", name: "Abolición del DRS",                 desc: "Se desactiva el DRS toda la temporada: adelantamientos puros por ERS y gomas." },
-  { id: "underdogSub",  icon: "💰", name: "Bono Solidario FIA (+$3.5M)",       desc: "Todos los equipos reciben +$3.5M extra de presupuesto al arrancar la temporada." },
+  { id: "doubleFinale",  icon: "✨", name: "Puntos Dobles en la Gran Final",          desc: "El último GP de la temporada otorga doble puntuación (50 pts al ganador)." },
+  { id: "reverseTop8",   icon: "🔄", name: "Parrilla Invertida Top 8",                desc: "Tras la Q3, los 8 primeros invierten posiciones de salida (P1 sale 8º, P8 sale 1º)." },
+  { id: "twoStopsDry",   icon: "🔧", name: "2 Paradas Obligatorias en Seco",          desc: "En carreras secas cada piloto debe hacer mínimo 2 paradas en boxes (o +20s FIA)." },
+  { id: "noDRS",         icon: "🚫", name: "Abolición del DRS",                       desc: "Se desactiva el DRS toda la temporada: adelantamientos puros por ERS y gomas." },
+  { id: "underdogSub",   icon: "💰", name: "Bono Solidario FIA (+$3.5M)",             desc: "Todos los equipos reciben +$3.5M extra de presupuesto al arrancar la temporada." },
+  { id: "strictLimits",  icon: "📏", name: "Sensores FIA de Límites Estrictos",       desc: "Los sensores de bordillo duplican las sanciones por salirse de pista al atacar (+10s en vez de +5s)." },
+  { id: "coldTires",     icon: "🧊", name: "Prohibición de Mantas Térmicas",          desc: "Los neumáticos salen fríos de boxes (20°C), haciendo más difícil defenderse en la vuelta de salida." },
+  { id: "leaderBallast", icon: "⚖️", name: "Restricción Aerodinámica al Líder WCC",  desc: "Las 2 mejores escuderías del Mundial sufren -1.2 de rendimiento base por túnel de viento reducido." },
+  { id: "sprintBonus",   icon: "⚡", name: "Gran Premio Sprint (+Puntos Top 8)",      desc: "Todos los GPs reparten +35% de puntos extra de campeonato por formato Sprint." },
+  { id: "costCapFlex",   icon: "🏦", name: "Alivio de Techo Presupuestario",          desc: "Reduce los costes operativos por GP y rebaja un 15% las mejoras de fábrica toda la temporada." },
 ];
 
 const MYTEAM_ENGINES = [
